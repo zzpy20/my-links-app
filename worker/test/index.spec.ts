@@ -72,6 +72,20 @@ describe("admin worker", () => {
 		expect(body).toContain("<svg");
 	});
 
+	it("serves the About page without authentication", async () => {
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(new IncomingRequest("http://example.com/_about/"), env, ctx);
+		await waitOnExecutionContext(ctx);
+
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Content-Type")).toContain("text/html");
+		expect(await response.text()).toContain("<title>About My Links</title>");
+
+		const bare = await worker.fetch(new IncomingRequest("http://example.com/_about"), env, createExecutionContext());
+		expect(bare.status).toBe(301);
+		expect(bare.headers.get("Location")).toBe("/_about/");
+	});
+
 	it("escapes bookmarklet title and URL values on the add page", async () => {
 		const ctx = createExecutionContext();
 		const response = await worker.fetch(

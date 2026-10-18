@@ -64,6 +64,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 my-links-app/
 ├── worker/                  # Private admin interface (TypeScript)
 │   ├── src/index.ts         # All routes + HTML rendered server-side
+│   ├── src/about.html       # About page at /_about/ (no sign-in): what it is, how it runs, what to do when it isn't
 │   └── wrangler.jsonc
 ├── public-worker/           # Public read-only view (JavaScript)
 │   ├── src/index.js

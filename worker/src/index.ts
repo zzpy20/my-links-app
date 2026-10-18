@@ -1,3 +1,5 @@
+import aboutHtml from './about.html';
+
 interface Env {
 	links_db: D1Database;
 	API_TOKEN: string;
@@ -1978,6 +1980,14 @@ button:hover { background: #0077ed; }
 			});
 		  }
 	
+		  // About page (no auth required): what the app is and what to do when it isn't working
+		  if (request.method === 'GET' && path === '/_about') {
+			return new Response(null, { status: 301, headers: { 'Location': '/_about/' } });
+		  }
+		  if (request.method === 'GET' && path === '/_about/') {
+			return new Response(aboutHtml, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
+		  }
+
 		  // Login route (no auth required)
 	  if (path === '/logout') {
 		return new Response(null, {

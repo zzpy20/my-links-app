@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>About My Links</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔗</text></svg>">
+<!-- What My Links is and how to keep it running, at links.1000600.xyz/_about/. Served by the Worker
+     itself, before the sign-in check (src/about.html, bundled as text); published with
+     `npx wrangler deploy`. Anyone can open it: nothing secret here. -->
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #f5f5f3;
+    --surface: #ffffff;
+    --border: rgba(0,0,0,0.08);
+    --border-hover: rgba(0,0,0,0.18);
+    --text-primary: #1a1a18;
+    --text-secondary: #6b6b68;
+    --text-muted: #9b9b97;
+    --green-bg: #EAF3DE;
+    --green-text: #3B6D11;
+    --blue-bg: #E6F1FB;
+    --blue-text: #185FA5;
+    --amber-bg: #FAEEDA;
+    --amber-text: #854F0B;
+    --purple-bg: #EEEDFE;
+    --red-bg: #FCEBEB;
+    --red-text: #A32D2D;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1a18;
+      --surface: #252523;
+      --border: rgba(255,255,255,0.08);
+      --border-hover: rgba(255,255,255,0.2);
+      --text-primary: #f0efeb;
+      --text-secondary: #a0a09c;
+      --text-muted: #6b6b68;
+      --green-bg: #173404;
+      --green-text: #C0DD97;
+      --blue-bg: #042C53;
+      --blue-text: #B5D4F4;
+      --amber-bg: #412402;
+      --amber-text: #FAC775;
+      --purple-bg: #26215C;
+      --red-bg: #4A1414;
+      --red-text: #F4B4B4;
+    }
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text-primary);
+    min-height: 100vh;
+    padding: 2.5rem 1rem;
+    line-height: 1.5;
+  }
+  .page { max-width: 860px; margin: 0 auto; }
+
+  .header {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    margin-bottom: 2.5rem; flex-wrap: wrap; gap: 0.5rem;
+  }
+  .site-title { font-size: 24px; font-weight: 600; letter-spacing: -0.3px; }
+  .site-sub { font-size: 13px; color: var(--text-muted); margin-top: 3px; font-family: 'SF Mono', 'Fira Code', monospace; }
+  .back { font-size: 13px; color: var(--text-secondary); text-decoration: none; margin-top: 6px; }
+  .back:hover { color: var(--text-primary); }
+
+  .section-label {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--text-muted); margin-bottom: 0.75rem;
+  }
+  .divider { height: 0.5px; background: var(--border); margin: 0.5rem 0 2rem; }
+
+  .grid { display: grid; gap: 10px; margin-bottom: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+  .card {
+    background: var(--surface); border: 0.5px solid var(--border); border-radius: var(--radius-lg);
+    padding: 1.1rem 1.25rem; text-decoration: none; color: inherit;
+    display: flex; align-items: center; gap: 1rem; transition: border-color 0.15s, transform 0.1s;
+  }
+  .card:hover { border-color: var(--border-hover); transform: translateY(-1px); }
+  .card-icon {
+    width: 42px; height: 42px; border-radius: var(--radius-md);
+    display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0;
+  }
+  .icon-blue { background: var(--blue-bg); }
+  .icon-purple { background: var(--purple-bg); }
+  .icon-green { background: var(--green-bg); }
+  .icon-amber { background: var(--amber-bg); }
+  .icon-pink { background: #FDEEF4; }
+  @media (prefers-color-scheme: dark) { .icon-pink { background: #3D1226; } }
+  .card-body { flex: 1; min-width: 0; }
+  .card-name { font-size: 15px; font-weight: 600; margin-bottom: 2px; }
+  .card-url { font-size: 11px; color: var(--text-muted); font-family: 'SF Mono', 'Fira Code', monospace; margin-bottom: 4px; }
+  .card-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.45; }
+  .card-arrow { font-size: 16px; color: var(--text-muted); flex-shrink: 0; }
+
+  .note { font-size: 13px; color: var(--text-secondary); margin-bottom: 2rem; }
+
+  .panel {
+    background: var(--surface); border: 0.5px solid var(--border); border-radius: var(--radius-lg);
+    padding: 1.1rem 1.25rem; margin-bottom: 2rem; font-size: 14px; color: var(--text-secondary);
+  }
+  .panel strong { color: var(--text-primary); font-weight: 600; }
+  .panel ul, .panel ol { padding-left: 1.2rem; }
+  .panel li + li { margin-top: 0.45rem; }
+
+  code {
+    font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12.5px;
+    background: var(--bg); border: 0.5px solid var(--border); border-radius: 5px; padding: 1px 5px;
+    color: var(--text-primary); overflow-wrap: anywhere;
+  }
+
+  .checks { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .checks th {
+    text-align: left; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--text-muted); padding: 0 0.75rem 0.5rem 0;
+  }
+  .checks td { padding: 0.65rem 0.75rem 0.65rem 0; border-top: 0.5px solid var(--border); vertical-align: top; color: var(--text-secondary); }
+  .checks td:first-child { color: var(--text-primary); width: 38%; }
+  .ok { color: var(--green-text) !important; font-weight: 500; }
+
+  @media (max-width: 560px) {
+    .checks, .checks tbody, .checks tr, .checks td { display: block; width: 100% !important; }
+    .checks thead { display: none; }
+    .checks td { border-top: none; padding: 0 0 0.2rem; }
+    .checks tr { border-top: 0.5px solid var(--border); padding: 0.65rem 0; }
+  }
+
+  .footer { margin-top: 3rem; text-align: center; font-size: 12px; color: var(--text-muted); }
+
+  .status-pill {
+    display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+    padding: 5px 12px; border-radius: 20px; margin-top: 4px;
+    background: var(--border); color: var(--text-secondary);
+  }
+  .status-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .status-pill.good { background: var(--green-bg); color: var(--green-text); }
+  .status-pill.warn { background: var(--amber-bg); color: var(--amber-text); }
+  .status-pill.bad { background: var(--red-bg); color: var(--red-text); }
+  .head-right { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="header">
+    <div>
+      <div class="site-title">My Links</div>
+      <div class="site-sub">links.1000600.xyz</div>
+    </div>
+    <div class="head-right">
+      <div class="status-pill" id="status"><span class="dot"></span><span id="status-text">Checking…</span></div>
+      <a class="back" href="https://home.1000600.xyz">‹ Alan's Home</a>
+    </div>
+  </div>
+
+  <div class="section-label">Open</div>
+  <div class="grid">
+    <a class="card" href="/">
+      <div class="card-icon icon-pink">🔗</div>
+      <div class="card-body">
+        <div class="card-name">My Links</div>
+        <div class="card-url">links.1000600.xyz</div>
+        <div class="card-desc">All your saved links — tags, collections, search, archive and trash.</div>
+      </div>
+      <div class="card-arrow">›</div>
+    </a>
+    <a class="card" href="https://public-worker.ausz.workers.dev">
+      <div class="card-icon icon-pink">🌐</div>
+      <div class="card-body">
+        <div class="card-name">Public view</div>
+        <div class="card-url">public-worker.ausz.workers.dev</div>
+        <div class="card-desc">Read-only, for anyone: links not marked private and not archived.</div>
+      </div>
+      <div class="card-arrow">›</div>
+    </a>
+  </div>
+  <p class="note">Works from anywhere, no Tailscale needed. The main site asks for the password once per browser and then remembers it for a year.</p>
+
+  <div class="section-label">What it is</div>
+  <div class="panel">
+    <ul>
+      <li>A <strong>bookmark manager</strong>: save a link and it fetches the title, description and thumbnail (YouTube included). Add tags and notes, search everything, browse tags as <strong>collections</strong>.</li>
+      <li><strong>Auto-tagging rules</strong> tag new links by website or keyword. Links can be <strong>archived</strong>, marked <strong>private</strong> (kept off the public view), or deleted to a <strong>Trash</strong> you can restore from.</li>
+      <li>Some collections can be <strong>locked</strong> behind a second password, so they stay hidden even when someone has the main one; unlocking lasts an hour.</li>
+      <li>Your Mac's <strong>Safari shortcut</strong> saves all open tabs as one tagged session, and you can paste a batch of addresses in at once.</li>
+    </ul>
+  </div>
+
+  <div class="section-label">How it runs</div>
+  <div class="panel">
+    <ul>
+      <li><strong>All on Cloudflare — nothing on the Mac mini.</strong> There's no server to start or keep alive.</li>
+      <li>One <strong>Worker</strong>, named <code>worker</code>, is the whole site at <code>links.1000600.xyz</code>: the pages, the password check and every action. A second Worker, <code>public-worker</code>, serves the read-only public view.</li>
+      <li>Both read one <strong>D1</strong> database, <code>links-db</code>.</li>
+      <li>Changes are published by hand from the project folder with <code>npx wrangler deploy</code> — pushing to GitHub alone doesn't change the live site.</li>
+    </ul>
+  </div>
+
+  <div class="section-label">Is it running?</div>
+  <div class="panel">
+    <table class="checks">
+      <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td>Green <em>Running</em> at the top of this page, and your links load</td><td class="ok">All good.</td></tr>
+        <tr><td>Every page shows <em>error code: 1101</em>, or this page says the database isn't answering</td><td>Most likely Cloudflare's free daily limit on database reads ran out — it is shared by every D1 database on the account (Memo and the status site too), and it happened on 6–8 Sep 2026. It resets at 10 am Brisbane time. If it keeps happening, find which app is reading the most under Cloudflare dashboard → Storage &amp; Databases → D1.</td></tr>
+        <tr><td>The password stopped working</td><td>It was changed. It is the <code>LOGIN_PASSWORD</code> secret on the Worker <code>worker</code> (Cloudflare dashboard → Workers &amp; Pages → worker → Settings → Variables and Secrets). Cloudflare can't show it again, only replace it. The locked collections use <code>LOCK_PASSWORD</code>.</td></tr>
+        <tr><td>The Safari shortcut stopped saving</td><td>It uses <code>API_TOKEN</code>, kept in its own copy of <code>save-safari-session.sh</code>. If the token was changed on the Worker, update it there too. Changing <code>API_TOKEN</code> also signs every browser out.</td></tr>
+        <tr><td>No page at all at links.1000600.xyz, and this page doesn't open either</td><td>This page is served by the same Worker, so the Worker itself is down or was removed. Check it in the Cloudflare dashboard; to put it back, run <code>npx wrangler deploy</code> in <code>~/Projects/my-links-app/worker</code>.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-label">Common tasks</div>
+  <div class="panel">
+    <ul>
+      <li><strong>Save the Safari tabs you have open:</strong> run the Safari shortcut from the toolbar.</li>
+      <li><strong>Get a link back:</strong> Trash; archived links are under Archive.</li>
+      <li><strong>Hide a link from the public view:</strong> mark it private.</li>
+      <li><strong>Back everything up:</strong> in <code>~/Projects/my-links-app/worker</code>, run <code>npx wrangler d1 export links-db --remote --output=links-backup.sql</code> — a complete copy of the database as one file.</li>
+    </ul>
+  </div>
+
+  <div class="section-label">Where everything is</div>
+  <div class="panel">
+    <ul>
+      <li><strong>Project folder:</strong> <code>~/Projects/my-links-app</code> on the Mac — <code>worker/</code> is the main site, <code>public-worker/</code> the public view; <code>README.md</code> has setup from scratch.</li>
+      <li><strong>Code:</strong> <code>github.com/zzpy20/my-links-app</code> (public — never put passwords in it).</li>
+      <li><strong>On Cloudflare:</strong> the Workers <code>worker</code> and <code>public-worker</code>, and the D1 database <code>links-db</code>.</li>
+      <li><strong>Secrets:</strong> <code>LOGIN_PASSWORD</code>, <code>LOCK_PASSWORD</code> and <code>API_TOKEN</code> live only as secrets on the Worker; the Safari shortcut holds its own copy of <code>API_TOKEN</code>.</li>
+      <li><strong>This page:</strong> <code>worker/src/about.html</code>.</li>
+    </ul>
+  </div>
+
+  <div class="footer">Public page · no passwords here · updated 18 Oct 2026</div>
+
+</div>
+<script>
+// Served by the Worker, so if this page opened, the Worker is running. Signed in, the check also
+// reads the database (the trash count); signed out, the site answers with its sign-in redirect.
+(async () => {
+  const pill = document.getElementById('status'), text = document.getElementById('status-text');
+  const show = (cls, msg) => { pill.className = 'status-pill ' + cls; text.textContent = msg; };
+  try {
+    const r = await fetch('/trash-count', {redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000)});
+    if (r.type === 'opaqueredirect') show('good', 'Running');
+    else if (r.ok) show('good', 'Running · signed in, database OK');
+    else show('warn', 'Running · database not answering');
+  } catch (e) { show('warn', 'Running · database not answering'); }
+})();
+</script>
+</body>
+</html>
