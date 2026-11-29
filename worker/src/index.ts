@@ -719,7 +719,10 @@ interface Env {
   </div>
   <script>
   var cv = (function() { try { return localStorage.getItem('viewMode') === 'list' ? 'list' : 'grid'; } catch (e) { return 'grid'; } })();
-  var cl = [], st, at = [], tpo = true, atm = {}, curPage = 1, perPage = 50, curSearch = '';
+  // atm = every tag on active links (Manage Tags dropdown); ftm = the tags
+  // shown in the filter panel for the current tab (All or Archive).
+  var cl = [], st, at = [], tpo = true, atm = {}, ftm = {}, curPage = 1, perPage = 50, curSearch = '';
+  function tagPanelTab() { return curTab === 'all' || curTab === 'archive'; }
   var selectedIds = new Set();
   var curPasteHandler = null;
   var curConfirmResolve = null;
@@ -739,12 +742,12 @@ interface Env {
 	['all','archive','private'].forEach(function(t) {
 	  document.getElementById('tab-' + t).classList.toggle('active', t === tab);
 	});
-	document.getElementById('tag-panel').style.display = tab === 'all' ? '' : 'none';
+	document.getElementById('tag-panel').style.display = tagPanelTab() ? '' : 'none';
 	document.getElementById('btn-sel-archive').style.display = tab === 'archive' ? 'none' : '';
 	document.getElementById('btn-sel-restore').style.display = tab === 'archive' ? '' : 'none';
 	updateSelBar();
 	load('', 1);
-	if (tab === 'all') loadTags();
+	if (tagPanelTab()) { ftm = {}; renderTags(ftm); loadTags(); }
   }
   
   function ttp() {
@@ -766,7 +769,7 @@ interface Env {
 	if (page !== undefined) curPage = page;
 	var p = new URLSearchParams();
 	if (curSearch) p.set('search', curSearch);
-	if (at.length && curTab === 'all') p.set('tags', at.join(','));
+	if (at.length && tagPanelTab()) p.set('tags', at.join(','));
 	p.set('page', String(curPage));
 	p.set('perPage', String(perPage));
 	var isSearchMode = curSearch.trim().length > 0;
@@ -816,7 +819,20 @@ interface Env {
   }
   
   function loadTags() {
-	fetch('/tags').then(function(r) { return r.json(); }).then(function(d) { atm = d; renderTags(d); });
+	var archive = curTab === 'archive';
+	fetch('/tags').then(function(r) { return r.json(); }).then(function(d) {
+	  atm = d;
+	  if (!archive) { ftm = d; renderTags(d); }
+	});
+	if (archive) {
+	  fetch('/tags?view=archive').then(function(r) { return r.json(); }).then(function(d) {
+		if (curTab !== 'archive') return;
+		ftm = d; renderTags(d);
+		// Drop selected tags that no longer exist in the Archive.
+		var kept = at.filter(function(t){ return d[t]; });
+		if (kept.length !== at.length) { at = kept; if (!at.length) document.getElementById('tfi').style.display = 'none'; load(undefined, 1); }
+	  });
+	}
   }
   
   function renderTags(d) {
@@ -836,7 +852,7 @@ interface Env {
   function togT(t) {
 	var i = at.indexOf(t);
 	if (i >= 0) at.splice(i, 1); else at.push(t);
-	renderTags(atm);
+	renderTags(ftm);
 	var fi = document.getElementById('tfi');
 	if (at.length) { fi.style.display = 'flex'; document.getElementById('tlbl').textContent = at.join(', '); }
 	else fi.style.display = 'none';
@@ -844,7 +860,7 @@ interface Env {
   }
   
   function clrT() {
-	at = []; renderTags(atm);
+	at = []; renderTags(ftm);
 	document.getElementById('tfi').style.display = 'none';
 	load(undefined, 1);
   }
@@ -855,7 +871,7 @@ interface Env {
 	var isSearchMode = val.trim().length > 0;
 	document.getElementById('tab-bar').classList.toggle('search-mode', isSearchMode);
 	document.getElementById('search-hint').classList.toggle('visible', isSearchMode);
-	document.getElementById('tag-panel').style.display = isSearchMode ? 'none' : (curTab === 'all' ? '' : 'none');
+	document.getElementById('tag-panel').style.display = isSearchMode ? 'none' : (tagPanelTab() ? '' : 'none');
 	clearTimeout(st);
 	st = setTimeout(function() { load(val, 1); }, 300);
   }
@@ -865,7 +881,7 @@ interface Env {
 	document.getElementById('sclear').style.display = 'none';
 	document.getElementById('tab-bar').classList.remove('search-mode');
 	document.getElementById('search-hint').classList.remove('visible');
-	document.getElementById('tag-panel').style.display = curTab === 'all' ? '' : 'none';
+	document.getElementById('tag-panel').style.display = tagPanelTab() ? '' : 'none';
 	load('', 1);
   }
   
@@ -2398,9 +2414,13 @@ button:hover { background: #0077ed; }
 	  }
 
 	  if (request.method === 'GET' && path === '/tags') {
+		// ?view=archive: tags on archived links (the Archive tab's filter);
+		// default: tags on active links (All tab). The view is part of the
+		// URL, so each gets its own edge-cache entry.
+		const archiveView = url.searchParams.get('view') === 'archive';
 		return withEdgeCache(request, ctx, isUnlocked(request) ? 'u1' : 'u0', async () => {
 		  const { results } = await env.links_db.prepare(
-			'SELECT tags FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL AND archived_at IS NULL AND is_private = 0'
+			'SELECT tags FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL AND archived_at IS ' + (archiveView ? 'NOT NULL' : 'NULL') + ' AND is_private = 0'
 		  ).all();
 		  const tagMap: Record<string, number> = {};
 		  results.forEach((row: any) => {
@@ -3261,7 +3281,7 @@ function savePasted() {
 		  conditions.push(META_MATCH);
 		  params.push(like, like, like, like);
 		}
-		if (tagsParam && view === 'all') {
+		if (tagsParam && (view === 'all' || view === 'archive')) {
 		  tagsParam.split(',').map((t: string) => t.trim()).filter(Boolean).forEach((tag: string) => {
 			conditions.push('(tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?)');
 			params.push(tag, tag + ',%', '%,' + tag, '%, ' + tag, '%,' + tag + ',%', '%, ' + tag + ',%');

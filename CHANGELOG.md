@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-29 — Tag filter on the Archive tab
+
+### New Features
+- The Archive tab now has the same collapsible tag panel as All: it lists only tags found on archived links (with archive counts), and clicking tags filters the archive; *Clear all* resets
+- `GET /tags?view=archive` returns tag counts for archived, unlocked links; `GET /links?view=archive&tags=…` applies the tag filter (previously ignored outside All)
+- The filter panel uses its own tag list (`ftm`); the Manage Tags dropdown keeps using every active tag (`atm`). Selected tags that don't exist in the Archive are dropped when switching
+- Switching tabs clears the tag selection, as before
+
+---
 ## 2026-11-29 — Empty tags
 
 ### Bug Fixes

@@ -668,4 +668,24 @@ describe("admin worker", () => {
 		const left = (await env.links_db.prepare("SELECT tag FROM tag_metadata ORDER BY tag").all()).results.map((r: any) => r.tag);
 		expect(left).toEqual(["gonelocked", "secret"]);
 	});
+
+	it("Archive tab: tag list from archived links only, and the tag filter applies", async () => {
+		await env.links_db
+			.prepare(
+				"INSERT INTO links (id, url, title, tags, archived_at, is_private) VALUES " +
+					"(1, 'https://a/', 'A', 'news', NULL, 0), (2, 'https://b/', 'B', 'news, old', '2026-01-01', 0), " +
+					"(3, 'https://c/', 'C', 'recipes', '2026-01-01', 0), (4, 'https://d/', 'D', 'recipes', '2026-01-01', 1)",
+			)
+			.run();
+		const archTags = await (await req("/tags?view=archive")).json();
+		expect(archTags).toEqual({ news: 1, old: 1, recipes: 1 }); // locked D not counted
+		const allTags = await (await req("/tags")).json();
+		expect(allTags).toEqual({ news: 1 });
+
+		const filtered = (await (await req("/links?view=archive&tags=recipes")).json()) as any;
+		expect(filtered.results.map((l: any) => l.title)).toEqual(["C"]);
+		expect(filtered.total).toBe(1);
+		const unfiltered = (await (await req("/links?view=archive")).json()) as any;
+		expect(unfiltered.total).toBe(2);
+	});
 });
