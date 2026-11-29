@@ -27,6 +27,7 @@ async function resetDb() {
 			is_private INTEGER DEFAULT 0,
 			archived_at DATETIME,
 			deleted_at DATETIME,
+			pinned_at DATETIME,
 			created_at DATETIME DEFAULT (datetime('now'))
 		)
 	`)
@@ -687,5 +688,32 @@ describe("admin worker", () => {
 		expect(filtered.total).toBe(1);
 		const unfiltered = (await (await req("/links?view=archive")).json()) as any;
 		expect(unfiltered.total).toBe(2);
+	});
+	it("pinned links sort first in All, Archive, search and collections", async () => {
+		await env.links_db
+			.prepare(
+				"INSERT INTO links (id, url, title, tags, archived_at, created_at) VALUES " +
+					"(1, 'https://a/', 'A cat', 'pets', NULL, '2026-01-01'), (2, 'https://b/', 'B cat', 'pets', NULL, '2026-03-01'), " +
+					"(3, 'https://c/', 'C cat', 'pets', NULL, '2026-02-01'), (4, 'https://d/', 'D', 'pets', '2026-04-01', '2026-01-15'), " +
+					"(5, 'https://e/', 'E', 'pets', '2026-04-01', '2026-03-15')",
+			)
+			.run();
+		const titles = async (p: string) => ((await (await req(p)).json()) as any).results.map((l: any) => l.title);
+		expect(await titles("/links?fresh=p0")).toEqual(["B cat", "C cat", "A cat"]);
+
+		expect((await req("/links/1/pin", { method: "PATCH", body: { pinned: 1 } })).status).toBe(200);
+		expect(await titles("/links?fresh=p1")).toEqual(["A cat", "B cat", "C cat"]);
+		expect(await titles("/links?fresh=p2&search=cat")).toEqual(["A cat", "B cat", "C cat"]);
+		expect(await titles("/links?fresh=p3&tags=pets")).toEqual(["A cat", "B cat", "C cat"]);
+
+		await req("/links/batch-pin", { method: "PATCH", body: { ids: [4, 1], pinned: 1 } });
+		expect(await titles("/links?view=archive&fresh=p4")).toEqual(["D", "E"]);
+		const col = (await (await req("/collection-links?tag=pets&fresh=p5")).json()) as any;
+		expect(col.links.map((l: any) => l.title).slice(0, 2).sort()).toEqual(["A cat", "D"]);
+		const a = (await env.links_db.prepare("SELECT pinned_at FROM links WHERE id = 1").first()) as any;
+		expect(a.pinned_at).not.toBeNull(); // batch pin keeps the original pin time
+
+		await req("/links/batch-pin", { method: "PATCH", body: { ids: [1, 4], pinned: 0 } });
+		expect(await titles("/links?fresh=p6")).toEqual(["B cat", "C cat", "A cat"]);
 	});
 });

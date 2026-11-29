@@ -36,6 +36,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 
 ### Management
 - Archive and unarchive links
+- **Pinned links** — pin a link (📌 on the card, or *Pin* for a selection) and it stays at the top of All, Archive, tag filters, search results and every collection it's in
 - Soft-delete with trash/restore
 - **One lock** — a locked link lives in the Locked folder and is hidden everywhere (All, Archive, search, tags, Collections) until unlocked with a second password. *Lock collection* is a shortcut: it locks every link with that tag, and any link given the tag later
 - Bulk select, delete, archive, tag, export

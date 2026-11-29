@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-29 — Pinned links
+
+### New Features
+- 📌 button on each card pins/unpins a link; *Pin / Unpin* in the selection bar does it for several (`PATCH /links/:id/pin`, `PATCH /links/batch-pin`)
+- Pinned links sort first (newest pin on top) in All, Archive, tag filters, search and Collections; the main page shows them under a *Pinned* heading
+- A pin is global (not per collection), survives archiving, and doesn't affect locking
+- Migration `worker/migrations/pinned.sql` adds `links.pinned_at`
+
+---
 ## 2026-11-29 — Tag filter on the Archive tab
 
 ### New Features

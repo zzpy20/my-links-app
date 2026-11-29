@@ -602,6 +602,8 @@ interface Env {
   .ti-acts { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
   .trestore { background: #34c759; color: white; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; font-weight: 600; }
   .tdelete { background: #ff3b30; color: white; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; font-weight: 600; }
+  .pin-sec { font-size: 12px; font-weight: 600; color: #6e6e73; text-transform: uppercase; letter-spacing: .04em; padding: 14px 24px 0; }
+  .pinned .ctitle::before, .pinned .ltitle::before { content: '\\1F4CC  '; }
   .priv-badge { background: #5856d6; color: white; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700; display: inline-block; }
   </style>
   </head>
@@ -660,6 +662,7 @@ interface Env {
 		<button class="sel-archive" id="btn-sel-archive" onclick="archiveSelected()">&#128230; Archive Selected</button>
 		<button class="sel-restore" id="btn-sel-restore" onclick="restoreSelected()" style="display:none">&#8617; Restore Selected</button>
 		<button class="sel-private" id="btn-private" onclick="togglePrivateSelected()">&#128274; Lock</button>
+		<button class="sel-export" id="btn-sel-pin" onclick="pinSelected()">&#128204; Pin</button>
 		<button class="sel-export" onclick="refetchMissingThumbnails()">&#8635; Fetch Thumbnails</button>
 		<button class="sel-export" onclick="viewSelected()">&#128065; View Selected</button>
 		<button class="sel-export" onclick="exportLinks()">&#8681; Export</button>
@@ -949,6 +952,7 @@ interface Env {
 	  { title: 'Copy Link', icon: '&#128279;', fn: function() { navigator.clipboard.writeText(l.url); } },
 	  { title: 'Edit', icon: '&#9998;', fn: function() { openEdit(l.id); } },
 	  { title: l.read ? 'Unread' : 'Read', icon: '&#10003;', fn: function() { togRead(l.id, l.read ? 0 : 1); } },
+	  { title: l.pinned_at ? 'Unpin' : 'Pin', icon: '&#128204;', fn: function() { togPin(l.id, l.pinned_at ? 0 : 1); } },
 	];
 	var isArchived = !!l.archived_at;
 	var isPrivate = !!l.is_private;
@@ -981,6 +985,12 @@ interface Env {
 	if (!links.length) { c.innerHTML = '<div class="empty"><p>No links found.</p></div>'; return; }
 	var wrap = document.createElement('div');
 	wrap.className = cv === 'grid' ? 'grid' : 'list';
+	var hasPinned = links.some(function(l) { return !!l.pinned_at; });
+	var pinnedWrap = null;
+	if (hasPinned) {
+	  pinnedWrap = document.createElement('div');
+	  pinnedWrap.className = cv === 'grid' ? 'grid' : 'list';
+	}
 	links.forEach(function(l) {
 	  var isGrid = cv === 'grid';
 	  var card = document.createElement('div');
@@ -1060,9 +1070,15 @@ interface Env {
 		body.appendChild(meta);
 	  }
 	  card.appendChild(body);
-	  wrap.appendChild(card);
+	  if (l.pinned_at) card.classList.add('pinned');
+	  (l.pinned_at && pinnedWrap ? pinnedWrap : wrap).appendChild(card);
 	});
 	c.innerHTML = '';
+	if (pinnedWrap) {
+	  var ph = document.createElement('div'); ph.className = 'pin-sec'; ph.textContent = '\uD83D\uDCCC Pinned'; c.appendChild(ph);
+	  c.appendChild(pinnedWrap);
+	  if (wrap.children.length) { var oh = document.createElement('div'); oh.className = 'pin-sec'; oh.textContent = 'Everything else'; c.appendChild(oh); }
+	}
 	c.appendChild(wrap);
   }
   
@@ -1196,6 +1212,20 @@ interface Env {
 	  cl.forEach(function(x) { if (x.id === id) x.read = v; }); render(cl);
 	});
   }
+  function togPin(id, v) {
+	fetch('/links/' + id + '/pin', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({pinned:v})})
+	  .then(function(r) { if (!r.ok) throw 0; load(curSearch, curPage, true); })
+	  .catch(function() { alert('Failed to update pin. Please try again.'); });
+  }
+  function pinSelected() {
+	if (selectedIds.size === 0) return;
+	var ids = Array.from(selectedIds);
+	var sel = ids.map(function(id) { return cl.find(function(x) { return x.id === id; }); }).filter(Boolean);
+	var v = sel.every(function(l) { return !!l.pinned_at; }) ? 0 : 1;
+	fetch('/links/batch-pin', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids,pinned:v})})
+	  .then(function(r) { if (!r.ok) throw 0; clearSel(); load(curSearch, curPage, true); })
+	  .catch(function() { alert('Failed to update pins. Please try again.'); });
+  }
   function delLink(id) {
 	confirmModal('Move to trash?', {danger:true, okLabel:'Move to Trash'}).then(function(ok) {
 	  if (!ok) return;
@@ -1285,6 +1315,8 @@ interface Env {
 	  } else {
 		archiveBtn.style.display = ''; restoreBtn.style.display = 'none';
 	  }
+	  var allPinned = selectedLinks.length > 0 && selectedLinks.every(function(l) { return !!l.pinned_at; });
+	  document.getElementById('btn-sel-pin').innerHTML = allPinned ? '&#128204; Unpin' : '&#128204; Pin';
 	  var privBtn = document.getElementById('btn-private');
 	  privBtn.style.display = '';
 	  if (curTab === 'private') {
@@ -1852,6 +1884,7 @@ header h1 { font-size: 18px; font-weight: 700; color: #1d1d1f; }
 .btn-lock { background: #ff9500; color: white; }
 .btn-lock:hover { background: #e08800; }
 .btn-unlock { background: #34c759; color: white; }
+.pin-mark { margin-right: 5px; font-size: 12px; }
 .arch-badge { display: inline-block; background: #ff9500; color: white; border-radius: 5px; padding: 1px 6px; font-size: 10px; font-weight: 700; margin-left: 6px; vertical-align: middle; }
 .lrow.archived { opacity: 0.75; }
 .cm-ov { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
@@ -2108,7 +2141,7 @@ function loadCol(tag) {
           html += '<img class="lfav" src="https://www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32" onerror="this.style.display=\\'none\\'">';
         }
         html += '<div class="linfo">';
-        html += '<div class="ltitle"><a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.title || l.url) + '</a>' + (l.archived_at ? '<span class="arch-badge">Archived</span>' : '') + '</div>';
+        html += '<div class="ltitle">' + (l.pinned_at ? '<span class="pin-mark" title="Pinned">&#128204;</span>' : '') + '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.title || l.url) + '</a>' + (l.archived_at ? '<span class="arch-badge">Archived</span>' : '') + '</div>';
         html += '<div class="lurl">' + esc(h) + '</div>';
         html += '</div>';
         html += '<div class="ldate">' + fmtDate(l.created_at) + '</div>';
@@ -2559,7 +2592,7 @@ button:hover { background: #0077ed; }
 		// Archived links are included (the page shows them behind a toggle);
 		// locked links only when unlocked.
 		const { results } = await env.links_db.prepare(
-		  'SELECT * FROM links WHERE deleted_at IS NULL' + (unlocked ? '' : ' AND is_private = 0') + ' AND (tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?) ORDER BY created_at DESC'
+		  'SELECT * FROM links WHERE deleted_at IS NULL' + (unlocked ? '' : ' AND is_private = 0') + ' AND (tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?) ORDER BY (pinned_at IS NULL), pinned_at DESC, created_at DESC'
 		).bind(tag, tag + ',%', '%,' + tag, '%, ' + tag, '%,' + tag + ',%', '%, ' + tag + ',%').all();
 		const filtered = (results as any[]).filter((r: any) => r.tags.split(',').map((t: string) => t.trim()).includes(tag));
 		return new Response(JSON.stringify({ links: filtered }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -3312,7 +3345,7 @@ function savePasted() {
 			const snipParams = searchText ? [like, like, like, like, search] : [];
 			const { results: rows } = await env.links_db.prepare(
 			  'SELECT links.*, ' + snip + ' AS text_snip, COUNT(*) OVER () AS _total FROM links' + where +
-			  ' ORDER BY (text_snip IS NULL) DESC, created_at DESC LIMIT ? OFFSET ?'
+			  ' ORDER BY (pinned_at IS NULL), pinned_at DESC, (text_snip IS NULL) DESC, created_at DESC LIMIT ? OFFSET ?'
 			).bind(...snipParams, ...params, pp, (page-1)*pp).all();
 			let total = rows.length ? (rows[0] as any)._total : 0;
 			if (!rows.length && page > 1) {
@@ -3324,7 +3357,7 @@ function savePasted() {
 		  }
 		  const countRow = await env.links_db.prepare('SELECT COUNT(*) as total FROM links' + where).bind(...params).first() as any;
 		  const total = countRow ? countRow.total : 0;
-		  const { results } = await env.links_db.prepare('SELECT * FROM links' + where + ' ORDER BY created_at DESC LIMIT ? OFFSET ?').bind(...params, pp, (page-1)*pp).all();
+		  const { results } = await env.links_db.prepare('SELECT * FROM links' + where + ' ORDER BY (pinned_at IS NULL), pinned_at DESC, created_at DESC LIMIT ? OFFSET ?').bind(...params, pp, (page-1)*pp).all();
 		  return new Response(JSON.stringify({ results, total, page, perPage: pp, locked: privateLocked }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 		});
 	  }
@@ -3363,6 +3396,14 @@ function savePasted() {
 		if (metaStmts.length) await env.links_db.batch(metaStmts);
 		return new Response(JSON.stringify({ ok: true, links_updated: linkStmts.length, meta_updated: metaStmts.length }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
+
+		  if (request.method === 'PATCH' && path === '/links/batch-pin') {
+			const body = await request.json() as { ids: number[]; pinned: number };
+			const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Number.isInteger);
+			const sql = body.pinned ? "UPDATE links SET pinned_at = datetime('now') WHERE id = ? AND pinned_at IS NULL" : 'UPDATE links SET pinned_at = NULL WHERE id = ?';
+			if (ids.length) await env.links_db.batch(ids.map((id) => env.links_db.prepare(sql).bind(id)));
+			return new Response(JSON.stringify({ ok: true, count: ids.length }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		  }
 
 		  if (request.method === 'POST' && path === '/links/batch-archive') {
 			const body = await request.json() as { ids: number[] };
@@ -3453,6 +3494,12 @@ function savePasted() {
 		await env.links_db.prepare('UPDATE links SET tags = ?, description = ?, thumbnail = ? WHERE id = ?').bind(normalizeTags(body.tags || ''), body.description, body.thumbnail, id).run();
 		const nowLocked = await enforceAutoLock(env, [id]);
 		return new Response(JSON.stringify({ ok: true, locked: nowLocked > 0 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+	  }
+	  if (request.method === 'PATCH' && path.match(/^\/links\/\d+\/pin$/)) {
+		const id = path.split('/')[2];
+		const body = await request.json() as { pinned: number };
+		await env.links_db.prepare(body.pinned ? "UPDATE links SET pinned_at = datetime('now') WHERE id = ?" : 'UPDATE links SET pinned_at = NULL WHERE id = ?').bind(id).run();
+		return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 	  if (request.method === 'PATCH' && path.match(/^\/links\/\d+\/read$/)) {
 		const id = path.split('/')[2];
