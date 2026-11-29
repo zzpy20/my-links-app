@@ -577,6 +577,9 @@ interface Env {
   .tgrow:last-child { border-bottom: none; }
   .tgname { font-size: 14px; font-weight: 500; flex: 1; }
   .tgcount { font-size: 12px; color: #aeaeb2; white-space: nowrap; }
+  .tgrow-empty .tgname { color: #aeaeb2; font-style: italic; }
+  .tgemptybar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fff8e6; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; font-size: 13px; color: #6e6e73; }
+  .tgclean { background: #ff3b30; color: white; border: none; border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
   .tgedit { background: none; border: none; color: #0071e3; font-size: 14px; cursor: pointer; padding: 0 4px; }
   .tgdel { background: none; border: none; color: #ff3b30; font-size: 14px; cursor: pointer; padding: 0 4px; }
   .tginput { border: 1px solid #0071e3; border-radius: 6px; padding: 5px 9px; font-size: 14px; outline: none; flex: 1; min-width: 0; }
@@ -1579,11 +1582,22 @@ interface Env {
   function loadTagPanel() {
 	var list = document.getElementById('tglist');
 	list.innerHTML = '<div class="tgempty">Loading...</div>';
-	fetch('/tags-admin').then(function(r){return r.json();}).then(function(tags){
+	// fresh=: skip the 20 s edge cache so changes show straight away.
+	fetch('/tags-admin?fresh=' + Date.now()).then(function(r){return r.json();}).then(function(tags){
 	  if (!tags.length) { list.innerHTML = '<div class="tgempty">No tags found.</div>'; return; }
 	  list.innerHTML = '';
+	  var empties = tags.filter(function(t){ return t.empty; });
+	  if (empties.length) {
+		var bar = document.createElement('div'); bar.className = 'tgemptybar';
+		var txt = document.createElement('span');
+		txt.textContent = empties.length + ' tag' + (empties.length === 1 ? ' has' : 's have') + ' no links left.';
+		var btn = document.createElement('button'); btn.className = 'tgclean';
+		btn.textContent = 'Remove ' + (empties.length === 1 ? 'it' : 'all ' + empties.length);
+		btn.onclick = function(){ removeEmptyTags(empties.map(function(t){ return t.tag; })); };
+		bar.appendChild(txt); bar.appendChild(btn); list.appendChild(bar);
+	  }
 	  tags.forEach(function(t) {
-		var row = document.createElement('div'); row.className = 'tgrow';
+		var row = document.createElement('div'); row.className = 'tgrow' + (t.empty ? ' tgrow-empty' : '');
 		var name = document.createElement('span'); name.className = 'tgname'; name.textContent = t.tag; row.appendChild(name);
 		var cnt = document.createElement('span'); cnt.className = 'tgcount'; cnt.textContent = t.count + ' link' + (t.count !== 1 ? 's' : ''); row.appendChild(cnt);
 		var editBtn = document.createElement('button'); editBtn.className = 'tgedit'; editBtn.innerHTML = '&#9998;'; editBtn.title = 'Rename';
@@ -1620,8 +1634,23 @@ interface Env {
 	input.focus(); input.select();
   }
 
+  function removeEmptyTags(list) {
+	confirmModal('Remove ' + list.length + ' empty tag' + (list.length === 1 ? '' : 's') + '? They have no links, so this only clears their collection name, description and lock.', {danger:true, okLabel:'Remove'}).then(function(ok) {
+	  if (!ok) return;
+	  var i = 0;
+	  (function next() {
+		if (i >= list.length) { loadTagPanel(); loadTags(); return; }
+		fetch('/delete-tag', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tag:list[i++]})})
+		  .catch(function(){}).then(next);
+	  })();
+	});
+  }
+
   function deleteTag(tag, count) {
-	confirmModal('Remove tag "' + tag + '" from ' + count + ' link' + (count !== 1 ? 's' : '') + '? The links will not be deleted.', {danger:true, okLabel:'Remove'}).then(function(ok) {
+	var msg = count
+	  ? 'Remove tag "' + tag + '" from ' + count + ' link' + (count !== 1 ? 's' : '') + '? The links will not be deleted.'
+	  : 'Remove the empty tag "' + tag + '"? It has no links, so this only clears its collection name, description and lock.';
+	confirmModal(msg, {danger:true, okLabel:'Remove'}).then(function(ok) {
 	  if (!ok) return;
 	  fetch('/delete-tag', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tag:tag})})
 	  .then(function(r){return r.json();}).then(function(d){
@@ -2386,15 +2415,30 @@ button:hover { background: #0077ed; }
 
 	  if (request.method === 'GET' && path === '/tags-admin') {
 		// Tags that only exist on locked links stay hidden until unlocked.
-		return withEdgeCache(request, ctx, isUnlocked(request) ? 'u1' : 'u0', async () => {
+		// Also lists "empty" tags: a tag_metadata row (collection name /
+		// description / lock) whose tag is on no link any more, so it can be
+		// removed here (delete-tag drops the row). Empty locked ones are only
+		// shown while unlocked.
+		const unlocked = isUnlocked(request);
+		return withEdgeCache(request, ctx, unlocked ? 'u1' : 'u0', async () => {
 		  const { results } = await env.links_db.prepare(
-			'SELECT tags FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL' + (isUnlocked(request) ? '' : ' AND is_private = 0')
+			'SELECT tags, is_private FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL'
 		  ).all();
 		  const tagMap: Record<string, number> = {};
+		  const onAnyLink = new Set<string>();
 		  results.forEach((row: any) => {
-			row.tags.split(',').forEach((t: string) => { const tag = t.trim(); if (tag) tagMap[tag] = (tagMap[tag] || 0) + 1; });
+			row.tags.split(',').forEach((t: string) => {
+			  const tag = t.trim();
+			  if (!tag) return;
+			  onAnyLink.add(tag);
+			  if (unlocked || !row.is_private) tagMap[tag] = (tagMap[tag] || 0) + 1;
+			});
 		  });
-		  const sorted = Object.entries(tagMap).map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count);
+		  const sorted: Array<{ tag: string; count: number; empty?: boolean }> = Object.entries(tagMap).map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count);
+		  const { results: meta } = await env.links_db.prepare('SELECT tag, locked FROM tag_metadata').all();
+		  for (const m of meta as any[]) {
+			if (!onAnyLink.has(m.tag) && (!m.locked || unlocked)) sorted.push({ tag: m.tag, count: 0, empty: true });
+		  }
 		  return new Response(JSON.stringify(sorted), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 		});
 	  }
@@ -2451,10 +2495,12 @@ button:hover { background: #0077ed; }
 		// unlocked from here. `archived` = how many of `count` are archived.
 		const unlocked = isUnlocked(request);
 		return withEdgeCache(request, ctx, unlocked ? 'u1' : 'u0', async () => {
-		  const { results: rows } = await env.links_db.prepare('SELECT tags, created_at, archived_at FROM links WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags != \'\'' + (unlocked ? '' : ' AND is_private = 0')).all();
+		  const { results: rows } = await env.links_db.prepare('SELECT tags, created_at, archived_at, is_private FROM links WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags != \'\'').all();
 		  const tagMap = new Map<string, { count: number; archived: number; latest: string; earliest: string }>();
+		  const hiddenOnly = new Set<string>();   // tags with links, but all of them locked
 		  for (const row of rows as any[]) {
 			const tags = row.tags.split(',').map((t: string) => t.trim()).filter(Boolean);
+			if (row.is_private && !unlocked) { tags.forEach((t: string) => hiddenOnly.add(t)); continue; }
 			for (const tag of tags) {
 			  const ex = tagMap.get(tag);
 			  const arch = row.archived_at ? 1 : 0;
@@ -2465,8 +2511,11 @@ button:hover { background: #0077ed; }
 		  const { results: meta } = await env.links_db.prepare('SELECT * FROM tag_metadata').all();
 		  const metaMap: Record<string, any> = {};
 		  (meta as any[]).forEach((m: any) => { metaMap[m.tag] = m; });
+		  // A locked collection whose links are all hidden still gets a padlock
+		  // entry (so it can be unlocked from here) -- but only if it has links.
+		  // Tags with no links at all are never listed (clean them up in Tag Manager).
 		  for (const m of meta as any[]) {
-			if (m.locked && !tagMap.has(m.tag)) tagMap.set(m.tag, { count: 0, archived: 0, latest: '', earliest: '' });
+			if (m.locked && !tagMap.has(m.tag) && hiddenOnly.has(m.tag)) tagMap.set(m.tag, { count: 0, archived: 0, latest: '', earliest: '' });
 		  }
 		  const collections = Array.from(tagMap.entries())
 			.map(([tag, d]) => {

@@ -648,4 +648,24 @@ describe("admin worker", () => {
 		const admin = (await (await req("/tags-admin")).json()) as any[];
 		expect(admin.find((t) => t.tag === "recipes").count).toBe(2);
 	});
+
+	it("empty tags: hidden from Collections, listed (and removable) in Tag Manager", async () => {
+		await env.links_db.prepare("INSERT INTO links (id, url, tags, is_private) VALUES (1, 'https://a/', 'live', 0), (2, 'https://b/', 'secret', 1)").run();
+		await env.links_db
+			.prepare("INSERT INTO tag_metadata (tag, name, locked) VALUES ('gone', 'Old name', 0), ('gonelocked', NULL, 1), ('secret', NULL, 1)")
+			.run();
+		const cols = (await (await req("/collections-data?fresh=e1")).json()) as any;
+		expect(cols.collections.map((c: any) => c.tag).sort()).toEqual(["live", "secret"]); // secret = padlock entry, has a link
+		const colsU = (await (await req("/collections-data?fresh=e2", { unlocked: true })).json()) as any;
+		expect(colsU.collections.map((c: any) => c.tag).sort()).toEqual(["live", "secret"]);
+
+		const admin = (await (await req("/tags-admin?fresh=e3")).json()) as any[];
+		expect(admin).toEqual([{ tag: "live", count: 1 }, { tag: "gone", count: 0, empty: true }]);
+		const adminU = (await (await req("/tags-admin?fresh=e4", { unlocked: true })).json()) as any[];
+		expect(adminU.filter((t) => t.empty).map((t) => t.tag).sort()).toEqual(["gone", "gonelocked"]);
+
+		await req("/delete-tag", { method: "POST", body: { tag: "gone" } });
+		const left = (await env.links_db.prepare("SELECT tag FROM tag_metadata ORDER BY tag").all()).results.map((r: any) => r.tag);
+		expect(left).toEqual(["gonelocked", "secret"]);
+	});
 });

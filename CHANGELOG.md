@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-29 — Empty tags
+
+### Bug Fixes
+- **Collections listed a tag with 0 links.** A collection's settings (name, description, lock) live in `tag_metadata`, separate from links, so a locked collection whose last link was removed still showed as "0 links" (it was padded in so locked collections stay visible). Collections now never lists a tag with no links; a locked collection's padlock entry only appears while it has hidden links
+- **Tag Manager couldn't remove such tags** because it only listed tags found on links. It now also lists empty tags that still have settings (grey, "0 links"; locked ones only while unlocked), deletable one by one or with *Remove all N* at the top. Deleting an empty tag clears its name, description and lock
+- Tag Manager always loads fresh (`?fresh=`), so a removed or renamed tag doesn't reappear from the 20 s edge cache
+
+---
 ## 2026-11-29 — One lock; archived links in Collections
 
 ### Changed
