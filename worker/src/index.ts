@@ -204,22 +204,13 @@ interface Env {
 	}
   }
   
-  async function fetchMetadata(url: string, withText = false) {
+  async function fetchMetadata(url: string) {
 	try {
 	  const res = await fetch(url, {
 		headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' },
 		signal: AbortSignal.timeout(8000),
 	  });
 	  const html = await res.text();
-	  // Page text for search: only for successful HTML responses, and only
-	  // when asked (bulk thumbnail refetches skip it to save CPU).
-	  let text: string | undefined;
-	  if (withText) {
-		const ct = res.headers.get('Content-Type') || '';
-		// Blocked/failed (403 bot walls, 404s, 5xx) = error; fetched but not
-		// HTML (PDFs, images) = empty.
-		text = !res.ok ? undefined : (ct === '' || /html/i.test(ct)) ? await extractText(html) : '';
-	  }
 	  const getTag = (pattern: RegExp) => { const m = html.match(pattern); return m ? m[1].trim() : ''; };
 	  const title = findMetaContent(html, 'property', ['og:title']) || findMetaContent(html, 'name', ['twitter:title']) || getTag(/<title[^>]*>([^<]*)<\/title>/i) || '';
 	  const description = findMetaContent(html, 'property', ['og:description']) || findMetaContent(html, 'name', ['description', 'twitter:description']) || '';
@@ -229,23 +220,22 @@ interface Env {
 		findPreferredImageSrc(html) ||
 		findImageSrc(html) ||
 		findLinkHref(html, ['apple-touch-icon', 'apple-touch-icon-precomposed', 'icon', 'shortcut']);
-	  return { title: decodeEntities(title), description: decodeEntities(description), thumbnail: resolveUrl(thumbnail, url), text };
+	  return { title: decodeEntities(title), description: decodeEntities(description), thumbnail: resolveUrl(thumbnail, url) };
 	} catch {
-	  return { title: '', description: '', thumbnail: '', text: undefined };
+	  return { title: '', description: '', thumbnail: '' };
 	}
   }
   
-  // text: string = extracted page text ('' if the page had none / wasn't HTML),
-  // undefined = page couldn't be fetched (or withText was false).
-  async function getMeta(url: string, withText = false): Promise<{ title: string; description: string; thumbnail: string; text?: string }> {
+  async function getMeta(url: string) {
 	const yt = await processYouTube(url);
-	if (yt) return withText ? { ...yt, text: yt.description || '' } : yt;
-	return fetchMetadata(cleanMetadataUrl(url), withText);
+	if (yt) return yt;
+	return fetchMetadata(cleanMetadataUrl(url));
   }
 
   const PAGE_TEXT_MAX = 30000;
   const PAGE_TEXT_SKIP = 'title, script, style, noscript, svg, template, iframe, canvas, nav, header, footer, aside, form, button, select';
   const PAGE_TEXT_SKIP_MIN = 'title, script, style, noscript, svg, template';
+  const PAGE_TEXT_SKIP_MIN_SET = new Set(PAGE_TEXT_SKIP_MIN.split(', '));
   const NAMED_ENTITIES: Record<string, string> = {
 	amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
 	lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', bull: '•', middot: '·',
@@ -263,31 +253,78 @@ interface Env {
   }
   const PAGE_TEXT_BLOCK = 'p, div, li, ul, ol, dl, dt, dd, h1, h2, h3, h4, h5, h6, br, hr, table, caption, tr, td, th, section, article, main, blockquote, pre, figure, figcaption, details, summary, address';
 
-  // Readable text of a page, for search. Uses HTMLRewriter (Workers' native
-  // streaming parser) rather than regexes to keep CPU low on the Free plan's
-  // 10 ms budget. Page chrome (nav/header/footer/forms) is skipped; if that
-  // leaves almost nothing (e.g. an unclosed <header> swallowing the page),
-  // it retries skipping only script/style.
-  async function extractText(html: string): Promise<string> {
-	const input = html.length > 1500000 ? html.slice(0, 1500000) : html;
-	const run = async (skipSel: string) => {
-	  let skip = 0, len = 0;
-	  const parts: string[] = [];
-	  const rw = new HTMLRewriter()
-		.on(skipSel, { element(e) { skip++; try { e.onEndTag(() => { skip--; }); } catch { skip--; } } })
-		.on(PAGE_TEXT_BLOCK, { element() { parts.push(' '); } })
-		.onDocument({ text(t) { if (skip === 0 && len < PAGE_TEXT_MAX * 2) { parts.push(t.text); len += t.text.length; } } });
-	  await rw.transform(new Response(input, { headers: { 'Content-Type': 'text/html' } })).arrayBuffer();
-	  return decodeTextEntities(parts.join('')).replace(/\s+/g, ' ').trim();
-	};
-	let text = await run(PAGE_TEXT_SKIP);
-	// Short result: maybe a short page, or maybe an unclosed <header>/<form>
-	// hid everything. Only take the fallback if it found far more.
+  const PAGE_TEXT_MAX_BYTES = 800000;
+
+  // Readable text of a page, for search. Streams the response through
+  // HTMLRewriter (Workers' native parser) and stops reading after 800 KB, so
+  // CPU stays low on the Free plan (10 ms per request; 1102 errors above it).
+  // One pass collects two versions: "strict" skips page chrome (nav, header,
+  // footer, forms); "loose" skips only script/style. Loose is used only when
+  // strict found far less -- e.g. an unclosed <header> swallowed the page.
+  async function extractTextFromBody(body: ReadableStream | string): Promise<string> {
+	let seen = 0;
+	const limited = typeof body === 'string' ? body : body.pipeThrough(new TransformStream({
+	  transform(chunk: Uint8Array, ctl) {
+		if (seen >= PAGE_TEXT_MAX_BYTES) { ctl.terminate(); return; }
+		seen += chunk.byteLength;
+		ctl.enqueue(chunk);
+	  },
+	}));
+	let skipStrict = 0, skipLoose = 0, lenStrict = 0, lenLoose = 0;
+	const strict: string[] = [], loose: string[] = [];
+	const cap = PAGE_TEXT_MAX * 2;
+	// One handler for both lists (PAGE_TEXT_SKIP includes every
+	// PAGE_TEXT_SKIP_MIN tag): an element only keeps one onEndTag callback,
+	// so two selectors registering their own would overwrite each other.
+	const rw = new HTMLRewriter()
+	  .on(PAGE_TEXT_SKIP, { element(e) {
+		const both = PAGE_TEXT_SKIP_MIN_SET.has(e.tagName);
+		skipStrict++; if (both) skipLoose++;
+		const done = () => { skipStrict--; if (both) skipLoose--; };
+		try { e.onEndTag(done); } catch { done(); }
+	  } })
+	  .on(PAGE_TEXT_BLOCK, { element() { strict.push(' '); loose.push(' '); } })
+	  .onDocument({ text(t) {
+		if (skipStrict === 0 && lenStrict < cap) { strict.push(t.text); lenStrict += t.text.length; }
+		if (skipLoose === 0 && lenLoose < cap) { loose.push(t.text); lenLoose += t.text.length; }
+	  } });
+	const out = rw.transform(new Response(limited, { headers: { 'Content-Type': 'text/html' } }));
+	await out.body!.pipeTo(new WritableStream());
+	const clean = (parts: string[]) => decodeTextEntities(parts.join('')).replace(/\s+/g, ' ').trim();
+	let text = clean(strict);
 	if (text.length < 500) {
-	  const fallback = await run(PAGE_TEXT_SKIP_MIN);
+	  const fallback = clean(loose);
 	  if (text.length < fallback.length * 0.25) text = fallback;
 	}
 	return text.slice(0, PAGE_TEXT_MAX);
+  }
+
+  // undefined = couldn't fetch (blocked, 4xx/5xx, network); '' = fetched but
+  // no text (not HTML, empty page); otherwise the text.
+  async function fetchPageText(url: string): Promise<string | undefined> {
+	const yt = await processYouTube(url);
+	if (yt) return yt.description || '';
+	try {
+	  const res = await fetch(cleanMetadataUrl(url), {
+		headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' },
+		signal: AbortSignal.timeout(8000),
+	  });
+	  const ct = res.headers.get('Content-Type') || '';
+	  if (!res.ok || !res.body) { try { await res.body?.cancel(); } catch {} return undefined; }
+	  if (ct && !/html/i.test(ct)) { try { await res.body.cancel(); } catch {} return ''; }
+	  return await extractTextFromBody(res.body);
+	} catch {
+	  return undefined;
+	}
+  }
+
+  // Index one link. Marked 'error' first so that if this invocation is killed
+  // for CPU (1102) the link isn't left 'pending' and retried forever.
+  async function indexLinkText(env: Env, id: number | string, url: string): Promise<string | undefined> {
+	await pageTextStmt(env, id, undefined).run();
+	const text = await fetchPageText(url);
+	await pageTextStmt(env, id, text).run();
+	return text;
   }
 
   // Store (or replace) a link's page text. status: ok | empty | error.
@@ -312,11 +349,9 @@ interface Env {
 	  .bind(slots, slot, limit).all();
 	const counts = { processed: 0, ok: 0, empty: 0, error: 0 };
 	for (const row of results as any[]) {
-	  await pageTextStmt(env, row.id, undefined).run();
-	  const meta = await getMeta(row.url, true);
-	  await pageTextStmt(env, row.id, meta.text).run();
+	  const text = await indexLinkText(env, row.id, row.url);
 	  counts.processed++;
-	  counts[meta.text === undefined ? 'error' : meta.text ? 'ok' : 'empty']++;
+	  counts[text === undefined ? 'error' : text ? 'ok' : 'empty']++;
 	}
 	return counts;
   }
@@ -2905,16 +2940,19 @@ function savePasted() {
 		const body = await request.json() as { url: string; tags?: string; caption?: string; title?: string };
 		if (!body.url) return new Response(JSON.stringify({ error: 'url required' }), { status: 400, headers: corsHeaders });
 		const cleanUrl = decodeEntities(body.url);
-		const meta = await getMeta(cleanUrl, true);
+		const meta = await getMeta(cleanUrl);
 		const finalTitle = body.title ? decodeEntities(body.title) : (meta.title || cleanUrl);
 		const autoTags = await applyRules(cleanUrl, normalizeTags(body.tags || ''), env, meta.title || '', body.caption || '');
-		const status = meta.text === undefined ? 'error' : meta.text ? 'ok' : 'empty';
-		await env.links_db.batch([
+		const saved = await env.links_db.batch([
 		  env.links_db.prepare('INSERT INTO links (url, title, description, thumbnail, tags) VALUES (?, ?, ?, ?, ?)')
 			.bind(cleanUrl, finalTitle, body.caption || meta.description || '', meta.thumbnail || '', autoTags),
-		  env.links_db.prepare("INSERT OR REPLACE INTO page_text (link_id, body, status, fetched_at) VALUES (last_insert_rowid(), ?, ?, datetime('now'))")
-			.bind(meta.text || '', status),
+		  env.links_db.prepare("INSERT OR IGNORE INTO page_text (link_id, status) VALUES (last_insert_rowid(), 'pending')"),
 		]);
+		// Page text is fetched after the response is sent: if a heavy page blows
+		// the CPU limit, the save has already succeeded and the cron/Index-now
+		// path simply sees it as 'error'.
+		const newId = (saved[0] as any).meta?.last_row_id;
+		if (newId) ctx.waitUntil(indexLinkText(env, newId, cleanUrl).catch(() => {}));
 		return new Response(JSON.stringify({ ok: true, title: finalTitle }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 
@@ -3173,8 +3211,8 @@ function savePasted() {
 		const id = path.split('/')[2];
 		const row = await env.links_db.prepare('SELECT url FROM links WHERE id = ?').bind(id).first() as any;
 		if (!row) return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: corsHeaders });
-		const meta = await getMeta(row.url, true);
-		await pageTextStmt(env, id, meta.text).run();
+		const meta = await getMeta(row.url);
+		ctx.waitUntil(indexLinkText(env, id, row.url).catch(() => {}));
 		const updates: string[] = [], vals: any[] = [];
 		if (meta.thumbnail) { updates.push('thumbnail = ?'); vals.push(meta.thumbnail); }
 		if (meta.title) { updates.push('title = ?'); vals.push(meta.title); }
@@ -3293,11 +3331,11 @@ function savePasted() {
 	  return new Response('Not found', { status: 404, headers: corsHeaders });
 	},
 
-	// Every 10 minutes: give a couple of links saved without page text
+	// Every 10 minutes: give one link saved without page text
 	// (bookmark imports, Paste URLs, Safari session script) their text, so
 	// search catches up on its own. Kept tiny for the Free plan's 10 ms CPU
 	// per cron run; the "Index now" button on /import does bulk catch-up.
 	async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
-	  ctx.waitUntil(indexPendingPageText(env, 2).then(() => {}, () => {}));
+	  ctx.waitUntil(indexPendingPageText(env, 1).then(() => {}, () => {}));
 	},
   };

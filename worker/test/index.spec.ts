@@ -387,16 +387,20 @@ describe("admin worker", () => {
 		<main><article><h1>Token rotation</h1><p>How a JWT refresh token&nbsp;works &amp; why it expires.</p><p>Second paragraph.</p></article></main>
 		<footer>FooterOnlyWord</footer></body></html>`;
 
-	function post(path: string, body?: unknown) {
-		return worker.fetch(
+	// Waits for ctx.waitUntil work too (page text is indexed after the response).
+	async function post(path: string, body?: unknown) {
+		const ctx = createExecutionContext();
+		const res = await worker.fetch(
 			new IncomingRequest("http://example.com" + path, {
 				method: "POST",
 				headers: { Authorization: `Bearer ${API_TOKEN}`, "Content-Type": "application/json" },
 				body: body === undefined ? undefined : JSON.stringify(body),
 			}),
 			{ ...env, API_TOKEN },
-			createExecutionContext(),
+			ctx,
 		);
+		await waitOnExecutionContext(ctx);
+		return res;
 	}
 
 	it("saving a link stores its readable page text, without scripts or page chrome", async () => {
@@ -502,9 +506,11 @@ describe("admin worker", () => {
 		expect(queued).toEqual([{ link_id: 1, status: "pending" }, { link_id: 2, status: "pending" }]);
 
 		vi.stubGlobal("fetch", vi.fn(async () => new Response("<p>" + "words ".repeat(50) + "</p>", { headers: { "Content-Type": "text/html" } })));
-		const ctx = createExecutionContext();
-		await worker.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as any, { ...env, API_TOKEN } as any, ctx);
-		await waitOnExecutionContext(ctx);
+		for (let i = 0; i < 2; i++) {
+			const ctx = createExecutionContext();
+			await worker.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as any, { ...env, API_TOKEN } as any, ctx);
+			await waitOnExecutionContext(ctx);
+		}
 		const { results: after } = await env.links_db.prepare("SELECT status FROM page_text ORDER BY link_id").all();
 		expect(after).toEqual([{ status: "ok" }, { status: "ok" }]);
 	});
@@ -531,5 +537,29 @@ describe("admin worker", () => {
 			.all();
 		console.log("ROWS_READ search over 200 links + 200 texts:", q.meta.rows_read);
 		expect(q.meta.rows_read).toBeLessThanOrEqual(450);
+	});
+
+	it("a save succeeds and is queued even if page-text indexing never completes", async () => {
+		let calls = 0;
+		vi.stubGlobal("fetch", vi.fn(async () => {
+			calls++;
+			if (calls === 1) return new Response("<title>Meta ok</title>", { headers: { "Content-Type": "text/html" } });
+			throw new Error("page text fetch dies");
+		}));
+		const res = await post("/links", { url: "https://heavy.example/" });
+		expect(res.status).toBe(200);
+		const row = (await env.links_db.prepare("SELECT l.title, p.status FROM links l JOIN page_text p ON p.link_id = l.id").first()) as any;
+		expect(row).toEqual({ title: "Meta ok", status: "error" });
+	});
+
+	it("stops reading a huge page after the byte cap", async () => {
+		const big = "<html><body><p>START</p>" + "<p>filler words here</p>".repeat(60000) + "<p>ENDMARKER</p></body></html>";
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(big, { headers: { "Content-Type": "text/html" } })));
+		await post("/links", { url: "https://huge.example/" });
+		const row = (await env.links_db.prepare("SELECT body, status FROM page_text").first()) as any;
+		expect(row.status).toBe("ok");
+		expect(row.body.startsWith("START")).toBe(true);
+		expect(row.body).not.toContain("ENDMARKER");
+		expect(row.body.length).toBeLessThanOrEqual(30000);
 	});
 });

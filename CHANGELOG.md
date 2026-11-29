@@ -11,6 +11,10 @@
 - Statuses: `ok`, `empty` (fetched but not HTML / no text), `error` (blocked, 403/404, network), `pending` (queued)
 - Imported, pasted and Safari-script links are queued as `pending`; a cron trigger (`*/10 * * * *`) indexes 2 per run, and the Import page has a status line plus an "Index now" button (4 parallel workers, 1 link per request)
 - Refetch on a link also refreshes its page text; permanent delete / empty trash remove it
+- Follow-up (same day): the first deploy hit `error code: 1102` (CPU limit — the account is on Workers Free) on heavy pages during the backfill, and the save path extracted text inline, so a heavy page could have failed the save itself. Fixed by:
+  - fetching page text separately from metadata, streaming it through HTMLRewriter and stopping after 800 KB, with the strict and fallback text collected in one pass
+  - indexing after the response is sent (`ctx.waitUntil`) for saves and refetches — a CPU kill can no longer fail a save; the link is just marked `error`
+  - cron indexes 1 link per run
 
 ### Design notes
 - Plain table + `LIKE`, not FTS5: D1 can't `wrangler d1 export` databases containing virtual tables, and that export is the documented backup
