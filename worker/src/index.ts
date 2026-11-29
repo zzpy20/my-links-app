@@ -443,7 +443,7 @@ interface Env {
   .nph { color: #aeaeb2; }
   .curl { font-size: 12px; color: #0071e3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-bottom: 8px; }
   .ctags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; align-items: center; }
-  .tag { background: #f0f0f5; border-radius: 6px; padding: 2px 8px; font-size: 11px; color: #6e6e73; }
+  .tag { background: #f0f0f5; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600; color: #6e6e73; }
   .cdate { font-size: 11px; color: #aeaeb2; }
   .rbadge { position: absolute; top: 8px; left: 8px; background: #34c759; color: white; border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: 600; }
   .cact { position: absolute; top: 8px; right: 8px; display: none; gap: 4px; }
@@ -918,8 +918,20 @@ interface Env {
   function mkTags(tags) {
 	var a = tags ? tags.split(',').filter(function(t) { return t.trim(); }) : [];
 	var h = '';
-	a.forEach(function(t) { h += '<span class="tag">' + esc(t.trim()) + '</span>'; });
+	a.forEach(function(t) { var c = tagColor(t.trim()); h += '<span class="tag" style="background:' + c[0] + ';color:' + c[1] + '">' + esc(t.trim()) + '</span>'; });
 	return h;
+  }
+  // Same tag, same colour, everywhere: a stable hash picks a soft
+  // background + darker text pair (all pairs pass 4.5:1 contrast).
+  var TAG_COLORS = [
+	['#e3efff','#0058b8'], ['#e2f6e9','#16733a'], ['#efe7fd','#6b3fc4'], ['#fff0e0','#a14a06'],
+	['#fde7f0','#b0285f'], ['#def5f5','#0f6e67'], ['#fde8e8','#b42318'], ['#e7eafd','#3646b8'],
+	['#eef5dc','#4a6610'], ['#f5ece4','#83522d']
+  ];
+  function tagColor(t) {
+	var h = 0, k = t.toLowerCase();
+	for (var i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0;
+	return TAG_COLORS[h % TAG_COLORS.length];
   }
   
   function mkImg(thumb, grid) {

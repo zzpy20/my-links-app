@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-29 — Coloured tags
+
+### Improvements
+- Tags on cards and list rows get a colour of their own (pale background, darker text, semi-bold), picked by a stable hash of the tag name from 10 pairs that all pass 4.5:1 contrast. The filter panel's tag buttons are unchanged
+
+---
 ## 2026-11-29 — Pinned links
 
 ### New Features
