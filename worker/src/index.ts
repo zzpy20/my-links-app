@@ -2319,6 +2319,8 @@ label.opt input { accent-color: #0071e3; width: 15px; height: 15px; }
 		<label>Turn these folders into tags: <a href="#" class="mini" onclick="setAllFolders(true);return false;">all</a> &middot; <a href="#" class="mini" onclick="setAllFolders(false);return false;">none</a></label>
 		<div class="tag-row" id="tag-row"></div>
 	  </div>
+	  <label for="batch-tags">Add these tags to every imported link (comma separated, optional):</label>
+	  <input type="text" id="batch-tags" placeholder="e.g. imported, chrome" style="width:100%;border:1px solid #d2d2d7;border-radius:10px;padding:8px 14px;font-size:14px;outline:none;background:#f5f5f7">
 	  <label class="opt"><input type="checkbox" id="opt-skip" checked> Skip links that are already saved</label>
 	  <label class="opt"><input type="checkbox" id="opt-dates" checked> Keep original save dates (older bookmarks sort further down)</label>
 	  <label class="opt" id="opt-tags-row"><input type="checkbox" id="opt-tags" checked> <span id="opt-tags-label">Import tags from the file</span></label>
@@ -2433,6 +2435,8 @@ function parseBookmarks(html) {
   document.getElementById('folder-block').style.display = names.length ? '' : 'none';
   document.getElementById('opt-tags-row').style.display = withTags ? '' : 'none';
   document.getElementById('opt-tags-label').textContent = 'Import tags from the file (' + withTags + ' link' + (withTags === 1 ? '' : 's') + ' have them)';
+  var bt = document.getElementById('batch-tags');
+  if (!bt.value) { var d = new Date(); bt.value = 'imported-' + d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
   document.getElementById('go-btn').disabled = !parsed.length;
   document.getElementById('go-btn').textContent = 'Import ' + parsed.length + ' Links';
   document.getElementById('prog').style.display = 'none';
@@ -2458,9 +2462,11 @@ function startImport() {
   var skipExisting = document.getElementById('opt-skip').checked;
   var keepDates = document.getElementById('opt-dates').checked;
   var useFileTags = document.getElementById('opt-tags').checked;
+  var batchTags = document.getElementById('batch-tags').value.split(',').map(cleanName).filter(Boolean);
   var payload = parsed.map(function(it) {
     var tags = it.folders.filter(function(f){ return selected[f]; });
     if (useFileTags) tags = tags.concat(it.fileTags);
+    tags = tags.concat(batchTags);
     var o = { url: it.url, title: it.title, tags: tags.join(', ') };
     if (it.desc) o.description = it.desc;
     if (keepDates && it.addDate) o.created_at = it.addDate;

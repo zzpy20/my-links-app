@@ -14,6 +14,7 @@
 - Folder detection walks the real `<DL>` nesting, so every folder in the path can become a tag (the old code found at most one, unreliably). Browser root containers (Bookmarks bar, Other bookmarks, Favourites, My Links, etc.) are skipped
 - Reads `TAGS` (Firefox, Linkwarden, Raindrop, Pinboard, our own export), `ADD_DATE` and `<DD>` descriptions
 - Options: skip links already saved, keep original save dates, import file tags
+- Batch tags: extra tags added to every link in the import, pre-filled with `imported-YYYY-MM-DD` so each import can be found, re-tagged or bulk-deleted later
 - Duplicate URLs in the file are merged; `javascript:`/`place:`/other non-web links ignored
 - Saves through `/links/batch` in chunks of 90 instead of one metadata-fetching `POST /links` per link, so large files import in seconds. A follow-up button fetches thumbnails for just the imported links
 - Log lines use `textContent` (previously bookmark titles were inserted with `innerHTML`)
