@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-29 — Collapsible Pinned section
+
+### Improvements
+- The *📌 Pinned* heading is a toggle: click to hide or show the pinned cards. It shows how many are pinned (and "hidden · click to show" while collapsed); the choice is remembered in this browser (`localStorage` key `pins-collapsed`)
+
+---
 ## 2026-11-29 — Cards: real links, clickable tags, less clutter
 
 ### Improvements

@@ -620,6 +620,11 @@ const PAGE_TEXT_MAX = 30000;
   .trestore { background: #34c759; color: white; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; font-weight: 600; }
   .tdelete { background: #ff3b30; color: white; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; font-weight: 600; }
   .pin-sec { font-size: 12px; font-weight: 600; color: #6e6e73; text-transform: uppercase; letter-spacing: .04em; padding: 14px 24px 0; }
+  .pin-tog { display: flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer; font-family: inherit; text-align: left; }
+  .pin-tog:hover { color: #1d1d1f; }
+  .pin-caret { display: inline-block; width: 10px; font-size: 11px; }
+  .pin-n { background: #e5e5ea; color: #3a3a3c; border-radius: 9px; padding: 1px 7px; font-size: 11px; letter-spacing: 0; }
+  .pin-hint { text-transform: none; letter-spacing: 0; font-weight: 400; color: #aeaeb2; }
   .pinned .ctitle::before, .pinned .ltitle::before { content: '\\1F4CC  '; }
   .priv-badge { background: #5856d6; color: white; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700; display: inline-block; }
   </style>
@@ -1075,6 +1080,8 @@ const PAGE_TEXT_MAX = 30000;
 	return div;
   }
   
+  var pinCollapsed = false;
+  try { pinCollapsed = localStorage.getItem('pins-collapsed') === '1'; } catch (e) {}
   function render(links) {
 	var c = document.getElementById('con');
 	if (!links.length) { c.innerHTML = '<div class="empty"><p>No links found.</p></div>'; return; }
@@ -1172,7 +1179,14 @@ const PAGE_TEXT_MAX = 30000;
 	});
 	c.innerHTML = '';
 	if (pinnedWrap) {
-	  var ph = document.createElement('div'); ph.className = 'pin-sec'; ph.textContent = '\uD83D\uDCCC Pinned'; c.appendChild(ph);
+	  var nPinned = pinnedWrap.children.length;
+	  var ph = document.createElement('button'); ph.type = 'button'; ph.className = 'pin-sec pin-tog';
+	  ph.setAttribute('aria-expanded', pinCollapsed ? 'false' : 'true');
+	  ph.title = pinCollapsed ? 'Show pinned links' : 'Hide pinned links';
+	  ph.innerHTML = '<span class="pin-caret">' + (pinCollapsed ? '&#9656;' : '&#9662;') + '</span> &#128204; Pinned <span class="pin-n">' + nPinned + '</span>' + (pinCollapsed ? ' <span class="pin-hint">hidden &middot; click to show</span>' : '');
+	  ph.onclick = function() { pinCollapsed = !pinCollapsed; try { localStorage.setItem('pins-collapsed', pinCollapsed ? '1' : '0'); } catch (e) {} render(cl); };
+	  c.appendChild(ph);
+	  if (pinCollapsed) pinnedWrap.style.display = 'none';
 	  c.appendChild(pinnedWrap);
 	  if (wrap.children.length) { var oh = document.createElement('div'); oh.className = 'pin-sec'; oh.textContent = 'Everything else'; c.appendChild(oh); }
 	}
