@@ -2365,6 +2365,22 @@ function loadFile(file) {
 // Top-level containers browsers wrap everything in -- not real folders.
 var ROOT_RE = /^(bookmarks|bookmarks bar|bookmarks toolbar|bookmarks menu|other bookmarks|mobile bookmarks|favorites|favourites|favorites bar|favourites bar|menu|toolbar|unsorted bookmarks|my links)$/i;
 var importedIds = [];
+var autoBatchTags = '';
+
+// Best guess at which app exported the file, from each one's folder layout.
+// Only used to pre-fill the batch tags, which the user can still edit.
+function detectSource(doc) {
+  var hs = [].slice.call(doc.querySelectorAll('h3'));
+  var name = function(h){ return cleanName(h.textContent).toLowerCase(); };
+  var h1 = doc.querySelector('h1');
+  if (hs.length && name(hs[0]) === 'my links') return 'mylinks';
+  if (doc.querySelector('h3[id="com.apple.ReadingList"]') || hs.some(function(h){ return /^favou?rites$/.test(name(h)) && h.hasAttribute('folded'); })) return 'safari';
+  if ((h1 && /^bookmarks menu$/i.test(h1.textContent.trim())) || hs.some(function(h){ return h.hasAttribute('unfiled_bookmarks_folder') || name(h) === 'bookmarks toolbar'; })) return 'firefox';
+  var bar = hs.filter(function(h){ return h.hasAttribute('personal_toolbar_folder'); })[0];
+  if (bar && /^favou?rites bar$/.test(name(bar))) return 'edge';
+  if (bar && name(bar) === 'bookmarks bar') return 'chrome';
+  return '';
+}
 
 function cleanName(s) { return String(s || '').replace(/,/g, ' ').replace(/\\s+/g, ' ').trim(); }
 
@@ -2436,7 +2452,12 @@ function parseBookmarks(html) {
   document.getElementById('opt-tags-row').style.display = withTags ? '' : 'none';
   document.getElementById('opt-tags-label').textContent = 'Import tags from the file (' + withTags + ' link' + (withTags === 1 ? '' : 's') + ' have them)';
   var bt = document.getElementById('batch-tags');
-  if (!bt.value) { var d = new Date(); bt.value = 'imported-' + d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  if (!bt.value || bt.value === autoBatchTags) {
+    var d = new Date(), p2 = function(n){ return ('0' + n).slice(-2); };
+    var src = detectSource(doc);
+    autoBatchTags = 'imported-' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + (src ? ', ' + src : '');
+    bt.value = autoBatchTags;
+  }
   document.getElementById('go-btn').disabled = !parsed.length;
   document.getElementById('go-btn').textContent = 'Import ' + parsed.length + ' Links';
   document.getElementById('prog').style.display = 'none';
