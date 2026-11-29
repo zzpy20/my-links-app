@@ -232,7 +232,9 @@ interface Env {
 	return fetchMetadata(cleanMetadataUrl(url));
   }
 
-  const PAGE_TEXT_MAX = 30000;
+// Number of [background, text] pairs in TAG_COLORS (main page script).
+const TAG_COLOR_COUNT = 10;
+const PAGE_TEXT_MAX = 30000;
   const PAGE_TEXT_SKIP = 'title, script, style, noscript, svg, template, iframe, canvas, nav, header, footer, aside, form, button, select';
   const PAGE_TEXT_SKIP_MIN = 'title, script, style, noscript, svg, template';
   const PAGE_TEXT_SKIP_MIN_SET = new Set(PAGE_TEXT_SKIP_MIN.split(', '));
@@ -577,6 +579,13 @@ interface Env {
   .tgrow:last-child { border-bottom: none; }
   .tgname { font-size: 14px; font-weight: 500; flex: 1; }
   .tgcount { font-size: 12px; color: #aeaeb2; white-space: nowrap; }
+  .tgchip { display: inline-block; border-radius: 6px; padding: 2px 9px; font-size: 13px; font-weight: 600; }
+  .tgrow-empty .tgchip { opacity: .55; }
+  .tgcolbtn { width: 18px; height: 18px; border-radius: 50%; border: 2px solid white; box-shadow: 0 0 0 1px #d2d2d7; cursor: pointer; padding: 0; flex-shrink: 0; }
+  .tgpal { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px 12px; background: #fafafc; border-bottom: 1px solid #f5f5f7; }
+  .tgsw { width: 34px; height: 26px; border-radius: 6px; border: 2px solid transparent; font-size: 11px; font-weight: 700; cursor: pointer; }
+  .tgsw.on, .tgsw-auto.on { box-shadow: 0 0 0 2px white, 0 0 0 4px #1d1d1f; }
+  .tgsw-auto { height: 26px; border-radius: 6px; border: 1px solid #d2d2d7; background: white; color: #1d1d1f; font-size: 11px; font-weight: 600; padding: 0 10px; cursor: pointer; }
   .tgrow-empty .tgname { color: #aeaeb2; font-style: italic; }
   .tgemptybar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fff8e6; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; font-size: 13px; color: #6e6e73; }
   .tgclean { background: #ff3b30; color: white; border: none; border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
@@ -928,10 +937,21 @@ interface Env {
 	['#fde7f0','#b0285f'], ['#def5f5','#0f6e67'], ['#fde8e8','#b42318'], ['#e7eafd','#3646b8'],
 	['#eef5dc','#4a6610'], ['#f5ece4','#83522d']
   ];
-  function tagColor(t) {
-	var h = 0, k = t.toLowerCase();
+  var TAG_COLOR_NAMES = ['Blue','Green','Purple','Orange','Pink','Teal','Red','Indigo','Olive','Brown'];
+  var tagColorPick = {}; // {tag: index} chosen in Tag Manager (GET /tag-colors)
+  function tagColorIndex(t) {
+	var k = t.toLowerCase();
+	if (tagColorPick[k] !== undefined && TAG_COLORS[tagColorPick[k]]) return tagColorPick[k];
+	var h = 0;
 	for (var i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0;
-	return TAG_COLORS[h % TAG_COLORS.length];
+	return h % TAG_COLORS.length;
+  }
+  function tagColor(t) { return TAG_COLORS[tagColorIndex(t)]; }
+  function loadTagColors() {
+	return fetch('/tag-colors?fresh=' + Date.now()).then(function(r) { return r.json(); }).then(function(d) {
+	  tagColorPick = d || {};
+	  if (cl && cl.length) render(cl);
+	}).catch(function() {});
   }
   
   function mkImg(thumb, grid) {
@@ -1658,8 +1678,14 @@ interface Env {
 	  }
 	  tags.forEach(function(t) {
 		var row = document.createElement('div'); row.className = 'tgrow' + (t.empty ? ' tgrow-empty' : '');
-		var name = document.createElement('span'); name.className = 'tgname'; name.textContent = t.tag; row.appendChild(name);
+		var nameWrap = document.createElement('span'); nameWrap.className = 'tgname';
+		var name = document.createElement('span'); name.className = 'tgchip'; name.textContent = t.tag;
+		var tc = tagColor(t.tag); name.style.background = tc[0]; name.style.color = tc[1];
+		nameWrap.appendChild(name); row.appendChild(nameWrap);
 		var cnt = document.createElement('span'); cnt.className = 'tgcount'; cnt.textContent = t.count + ' link' + (t.count !== 1 ? 's' : ''); row.appendChild(cnt);
+		var colBtn = document.createElement('button'); colBtn.className = 'tgcolbtn'; colBtn.title = 'Colour';
+		colBtn.style.background = tc[1];
+		colBtn.onclick = (function(tag, row){return function(){toggleColorPicker(tag, row);};})(t.tag, row); row.appendChild(colBtn);
 		var editBtn = document.createElement('button'); editBtn.className = 'tgedit'; editBtn.innerHTML = '&#9998;'; editBtn.title = 'Rename';
 		editBtn.onclick = (function(tag, row){return function(){startTagRename(tag, row);};})(t.tag, row); row.appendChild(editBtn);
 		var delBtn = document.createElement('button'); delBtn.className = 'tgdel'; delBtn.innerHTML = '&#x2715;'; delBtn.title = 'Remove tag';
@@ -1667,6 +1693,36 @@ interface Env {
 		list.appendChild(row);
 	  });
 	});
+  }
+
+  function toggleColorPicker(tag, row) {
+	var open = document.querySelector('.tgpal');
+	var same = open && open.dataset.tag === tag;
+	if (open) open.remove();
+	if (same) return;
+	var pal = document.createElement('div'); pal.className = 'tgpal'; pal.dataset.tag = tag;
+	var cur = tagColorPick[tag];
+	var auto = document.createElement('button'); auto.className = 'tgsw-auto' + (cur === undefined ? ' on' : '');
+	auto.textContent = 'Auto'; auto.title = 'Colour from the tag name';
+	auto.onclick = function() { setTagColor(tag, null); };
+	pal.appendChild(auto);
+	TAG_COLORS.forEach(function(c, i) {
+	  var sw = document.createElement('button'); sw.className = 'tgsw' + (cur === i ? ' on' : '');
+	  sw.style.background = c[0]; sw.style.color = c[1]; sw.style.borderColor = c[1];
+	  sw.title = TAG_COLOR_NAMES[i]; sw.textContent = 'Aa';
+	  sw.onclick = function() { setTagColor(tag, i); };
+	  pal.appendChild(sw);
+	});
+	row.parentNode.insertBefore(pal, row.nextSibling);
+  }
+  function setTagColor(tag, color) {
+	fetch('/tag-color', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tag:tag, color:color})})
+	  .then(function(r) { if (!r.ok) throw 0; return r.json(); })
+	  .then(function() {
+		if (color === null) delete tagColorPick[tag]; else tagColorPick[tag] = color;
+		loadTagPanel(); if (cl && cl.length) render(cl);
+	  })
+	  .catch(function() { alert('Failed to save the colour. Please try again.'); });
   }
 
   function startTagRename(tag, row) {
@@ -1857,6 +1913,7 @@ interface Env {
   document.getElementById('btn-list').classList.toggle('active', cv === 'list');
   loadTags();
   load('', 1);
+  loadTagColors();
   updateTrashBadge();
   </script>
   </body>
@@ -2525,6 +2582,29 @@ button:hover { background: #0077ed; }
 		try { await env.links_db.prepare('UPDATE tag_metadata SET tag = ?, name = NULL WHERE tag = ?').bind(toTag, fromTag).run(); } catch {}
 		await enforceAutoLock(env, (affected as any[]).map((r: any) => r.id));
 		return new Response(JSON.stringify({ ok: true, updated: stmts.length }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+	  }
+
+	  if (request.method === 'GET' && path === '/tag-colors') {
+		// Colours chosen in Tag Manager, {tag: index}. tag_metadata is tiny, so
+		// this is a few rows read; locked collections' tags only when unlocked.
+		const unlocked = isUnlocked(request);
+		return withEdgeCache(request, ctx, unlocked ? 'u1' : 'u0', async () => {
+		  const { results } = await env.links_db.prepare('SELECT tag, color FROM tag_metadata WHERE color IS NOT NULL' + (unlocked ? '' : ' AND (locked IS NULL OR locked = 0)')).all();
+		  const out: Record<string, number> = {};
+		  (results as any[]).forEach((r: any) => { out[r.tag] = r.color; });
+		  return new Response(JSON.stringify(out), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		});
+	  }
+
+	  if (request.method === 'POST' && path === '/tag-color') {
+		const body = await request.json() as { tag?: string; color?: number | null };
+		const tag = (body.tag || '').trim().toLowerCase();
+		const color = body.color === null || body.color === undefined ? null : Number(body.color);
+		if (!tag || (color !== null && !(Number.isInteger(color) && color >= 0 && color < TAG_COLOR_COUNT))) {
+		  return new Response(JSON.stringify({ error: 'tag and color 0-' + (TAG_COLOR_COUNT - 1) + ' (or null) required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		}
+		await env.links_db.prepare('INSERT INTO tag_metadata (tag, color) VALUES (?, ?) ON CONFLICT(tag) DO UPDATE SET color = excluded.color').bind(tag, color).run();
+		return new Response(JSON.stringify({ ok: true, tag, color }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 
 	  if (request.method === 'POST' && path === '/delete-tag') {

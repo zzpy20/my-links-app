@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-29 — Tag colour picker
+
+### New Features
+- Tag Manager shows each tag in its colour, with a dot that opens a picker: *Auto* (colour from the name) or one of the 10 colours. Saved in `tag_metadata.color` (migration `worker/migrations/tag_color.sql`), so it follows the tag on rename and is cleared when the tag is removed
+- `GET /tag-colors` returns `{tag: index}` (locked collections' tags only while unlocked); `POST /tag-color {tag, color}` sets it, `color: null` = Auto
+- README and About page cover coloured tags, the picker, and the Archive tab's tag filter
+
+---
 ## 2026-11-29 — Coloured tags
 
 ### Improvements

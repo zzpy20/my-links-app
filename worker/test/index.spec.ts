@@ -40,6 +40,7 @@ async function resetDb() {
 			name TEXT,
 			description TEXT,
 			locked INTEGER DEFAULT 0,
+			color INTEGER,
 			created_at DATETIME DEFAULT (datetime('now'))
 		)
 	`)
@@ -715,5 +716,22 @@ describe("admin worker", () => {
 
 		await req("/links/batch-pin", { method: "PATCH", body: { ids: [1, 4], pinned: 0 } });
 		expect(await titles("/links?fresh=p6")).toEqual(["B cat", "C cat", "A cat"]);
+	});
+	it("tag colours: set, list, reset to auto, kept on rename, hidden for locked collections", async () => {
+		await env.links_db.prepare("INSERT INTO links (id, url, tags) VALUES (1, 'https://a/', 'news, food')").run();
+		await env.links_db.prepare("INSERT INTO tag_metadata (tag, name, locked) VALUES ('news', 'News', 0), ('secret', NULL, 1)").run();
+		expect((await req("/tag-color", { method: "POST", body: { tag: "News", color: 3 } })).status).toBe(200);
+		expect((await req("/tag-color", { method: "POST", body: { tag: "food", color: 7 } })).status).toBe(200);
+		expect((await req("/tag-color", { method: "POST", body: { tag: "secret", color: 1 } })).status).toBe(200);
+		expect((await req("/tag-color", { method: "POST", body: { tag: "food", color: 10 } })).status).toBe(400);
+		expect((await req("/tag-color", { method: "POST", body: { tag: "", color: 1 } })).status).toBe(400);
+		expect(await (await req("/tag-colors?fresh=c1")).json()).toEqual({ news: 3, food: 7 });
+		expect(await (await req("/tag-colors?fresh=c2", { unlocked: true })).json()).toEqual({ news: 3, food: 7, secret: 1 });
+		const meta = (await env.links_db.prepare("SELECT name FROM tag_metadata WHERE tag = 'news'").first()) as any;
+		expect(meta.name).toBe("News"); // colour upsert leaves the collection name alone
+
+		await req("/tag-color", { method: "POST", body: { tag: "food", color: null } });
+		await req("/rename-tag", { method: "POST", body: { from: "news", to: "headlines" } });
+		expect(await (await req("/tag-colors?fresh=c3")).json()).toEqual({ headlines: 3 });
 	});
 });
