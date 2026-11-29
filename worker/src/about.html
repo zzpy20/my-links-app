@@ -188,8 +188,10 @@
   <div class="panel">
     <ul>
       <li>A <strong>bookmark manager</strong>: save a link and it fetches the title, description and thumbnail (YouTube included). Add tags and notes, search everything, browse tags as <strong>collections</strong>.</li>
-      <li><strong>Auto-tagging rules</strong> tag new links by website or keyword. Links can be <strong>archived</strong>, marked <strong>private</strong> (kept off the public view), or deleted to a <strong>Trash</strong> you can restore from.</li>
-      <li>Some collections can be <strong>locked</strong> behind a second password, so they stay hidden even when someone has the main one; unlocking lasts an hour.</li>
+      <li><strong>Auto-tagging rules</strong> tag new links by website or keyword. Links can be <strong>archived</strong>, <strong>locked</strong>, or deleted to a <strong>Trash</strong> you can restore from.</li>
+      <li><strong>Tags and collections are the same thing:</strong> every tag is also a collection, and a link with three tags is in three collections. Naming a collection only changes the label shown — the tag stays the same.</li>
+      <li><strong>One lock:</strong> a locked link lives in the <strong>Locked folder</strong> and is hidden everywhere — All, Archive, search, tags and Collections — until you unlock with the second password (it lasts an hour). <em>Lock collection</em> is a shortcut that locks every link with that tag, and any link given that tag later. Removing a collection's lock lets its links out again, except ones also in another locked collection.</li>
+      <li><strong>Archive</strong> just moves a link out of the way: it leaves the All tab, but keeps its tags and is still found by search. In a collection, archived links are hidden behind <em>Show archived</em>.</li>
       <li>Your Mac's <strong>Safari shortcut</strong> saves all open tabs as one tagged session, and you can paste a batch of addresses in at once.</li>
       <li><strong>Search looks inside pages</strong>, not just titles and notes: the readable text of each page is kept when it's saved. Results found only inside a page show the matching passage, highlighted.</li>
       <li><strong>Bookmarks move in and out</strong> as a standard <code>bookmarks.html</code> file — import from Safari, Chrome, Firefox, Edge or another bookmark manager, or download everything to take elsewhere.</li>
@@ -217,7 +219,7 @@
         <tr><td>Every page shows <em>error code: 1101</em>, or this page says the database isn't answering</td><td>Most likely Cloudflare's free daily limit on database reads ran out — it is shared by every D1 database on the account (Memo and the status site too), and it happened on 6–8 Sep 2026. It resets at 10 am Brisbane time. If it keeps happening, find which app is reading the most under Cloudflare dashboard → Storage &amp; Databases → D1.</td></tr>
         <tr><td>Search doesn't find a word you know is on a page</td><td>Open the Import page (the upload icon in the header) and look at <em>Page text for search</em>. If links are waiting, press <em>Index now</em>. Links counted as <em>couldn't be fetched</em> are sites that block automated visitors or need a login (ChatGPT shares, some shops and video sites) — those only match on title and notes, and that's expected.</td></tr>
         <tr><td><em>Index now</em> stops part-way, or shows <em>error code: 1102</em></td><td>A very heavy page used more processing time than the free plan allows. That one link is marked as couldn't-be-fetched and skipped; press <em>Index now</em> again for the rest.</td></tr>
-        <tr><td>The password stopped working</td><td>It was changed. It is the <code>LOGIN_PASSWORD</code> secret on the Worker <code>worker</code> (Cloudflare dashboard → Workers &amp; Pages → worker → Settings → Variables and Secrets). Cloudflare can't show it again, only replace it. The locked collections use <code>LOCK_PASSWORD</code>.</td></tr>
+        <tr><td>The password stopped working</td><td>It was changed. It is the <code>LOGIN_PASSWORD</code> secret on the Worker <code>worker</code> (Cloudflare dashboard → Workers &amp; Pages → worker → Settings → Variables and Secrets). Cloudflare can't show it again, only replace it. The Locked folder and locked collections use <code>LOCK_PASSWORD</code>.</td></tr>
         <tr><td>The Safari shortcut stopped saving</td><td>It uses <code>API_TOKEN</code>, kept in its own copy of <code>save-safari-session.sh</code>. If the token was changed on the Worker, update it there too. Changing <code>API_TOKEN</code> also signs every browser out.</td></tr>
         <tr><td>No page at all at links.1000600.xyz, and this page doesn't open either</td><td>This page is served by the same Worker, so the Worker itself is down or was removed. Check it in the Cloudflare dashboard; to put it back, run <code>npx wrangler deploy</code> in <code>~/Projects/my-links-app/worker</code>.</td></tr>
       </tbody>
@@ -232,7 +234,8 @@
       <li><strong>Bring in bookmarks from a browser:</strong> export them from the browser as an HTML file, then use the Import page (upload icon in the header). Each import gets its own tag like <code>imported-2026-11-29-1014</code>.</li>
       <li><strong>Undo an import:</strong> click its <code>imported-…</code> tag, <em>Select All</em>, delete (it selects one page at a time, so repeat for a big import) — then empty the Trash if you want them gone for good.</li>
       <li><strong>Take your links elsewhere:</strong> Import page → <em>Download bookmarks.html</em>. Locked links are only included while the Locked folder is unlocked.</li>
-      <li><strong>Hide a link from the public view:</strong> mark it private.</li>
+      <li><strong>Hide a link from the public view:</strong> remove its <code>public</code> tag, or lock it.</li>
+      <li><strong>Take a link out of the Locked folder:</strong> unlock, then unlock the link. If it's in a locked collection, remove that tag first (or remove the collection's lock).</li>
       <li><strong>Back everything up:</strong> in <code>~/Projects/my-links-app/worker</code>, run <code>npx wrangler d1 export links-db --remote --output=links-backup.sql</code> — a complete copy of the database as one file. (It only works because the database has no full-text-index tables — keep it that way.)</li>
     </ul>
   </div>

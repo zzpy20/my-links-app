@@ -1165,8 +1165,11 @@ interface Env {
   }
   function saveE(id) {
 	var t = document.getElementById('et').value, c = document.getElementById('ec').value, th = document.getElementById('eth').value;
-	fetch('/links/' + id + '/edit', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({tags:t,description:c,thumbnail:th})}).then(function() {
+	fetch('/links/' + id + '/edit', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({tags:t,description:c,thumbnail:th})})
+	.then(function(r) { return r.json(); }).then(function(d) {
 	  clsM(); cl.forEach(function(x) { if (x.id === id) { x.tags = t; x.description = c; x.thumbnail = th; } }); render(cl); loadTags();
+	  // A tag of a locked collection was added: the link moved to the Locked folder.
+	  if (d && d.locked) { load(curSearch, curPage, true); alert("This link now has a locked collection's tag, so it moved to the Locked folder."); }
 	});
   }
   function togRead(id, v) {
@@ -1342,7 +1345,8 @@ interface Env {
   
   function batchToggleTag(tag, add) {
 	fetch('/links/batch-tag', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:Array.from(selectedIds),tags:tag,mode:add?'append':'remove'})})
-	.then(function() {
+	.then(function(r) { return r.json(); }).then(function(d) {
+	  if (d && d.locked) { clearSel(); load(curSearch, curPage, true); loadTags(); alert(d.locked + " link(s) now have a locked collection's tag, so they moved to the Locked folder."); return; }
 	  cl.forEach(function(l) {
 		if (!selectedIds.has(l.id)) return;
 		var tags = l.tags ? l.tags.split(',').map(function(t){return t.trim();}).filter(Boolean) : [];
@@ -1444,9 +1448,18 @@ interface Env {
 		});
 	  }
 	  
-	  function togPrivate(id, val) {
-		fetch('/links/' + id + '/private', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({is_private:val})})
-	.then(function() { cl.forEach(function(x){if(x.id===id)x.is_private=val;}); render(cl); });
+  function lockRefusal(d) {
+	if (d && d.error === 'in_locked_collection') return "It's in the locked collection " + d.collections.map(function(c){ return '"' + c + '"'; }).join(', ') + '. To take it out of the Locked folder, remove that tag, or unlock the collection on the Collections page.';
+	return 'Unlock the Locked folder first.';
+  }
+
+  function togPrivate(id, val) {
+	fetch('/links/' + id + '/private', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({is_private:val})})
+	.then(function(r) { return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
+	.then(function(res) {
+	  if (!res.ok) { alert(lockRefusal(res.d)); return; }
+	  cl.forEach(function(x){if(x.id===id)x.is_private=val;}); render(cl);
+	});
   }
   
   function togglePrivateSelected() {
@@ -1459,10 +1472,21 @@ interface Env {
 	  var allPrivate = ids.every(function(id){var l=cl.find(function(x){return x.id===id;});return l&&l.is_private;});
 	  newVal = allPrivate ? 0 : 1;
 	}
-	confirmModal('Make ' + ids.length + ' item(s) ' + (newVal ? 'private?' : 'public?'), {okLabel: newVal ? 'Lock' : 'Unlock'}).then(function(ok) {
+	var msg = newVal ? 'Lock ' + ids.length + ' item(s)? They move to the Locked folder.' : 'Unlock ' + ids.length + ' item(s)? They leave the Locked folder.';
+	confirmModal(msg, {okLabel: newVal ? 'Lock' : 'Unlock'}).then(function(ok) {
 	  if (!ok) return;
-	  Promise.all(ids.map(function(id){return fetch('/links/'+id+'/private',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({is_private:newVal})});}))
-	  .then(function() { clearSel(); load(curSearch, curPage, true); })
+	  Promise.all(ids.map(function(id){
+		return fetch('/links/'+id+'/private',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({is_private:newVal})})
+		  .then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); });
+	  }))
+	  .then(function(results) {
+		var refused = results.filter(function(x){ return !x.ok; });
+		clearSel(); load(curSearch, curPage, true);
+		if (refused.length) {
+		  var inCol = refused.filter(function(x){ return x.d && x.d.error === 'in_locked_collection'; }).length;
+		  alert(refused.length + ' item(s) stayed locked' + (inCol ? ' because they are in a locked collection. Remove that tag, or unlock the collection on the Collections page.' : '. Unlock the Locked folder first.'));
+		}
+	  })
 	  .catch(function() { alert('Some items failed to update. Please try again.'); });
 	});
   }
@@ -1783,6 +1807,12 @@ header h1 { font-size: 18px; font-weight: 700; color: #1d1d1f; }
 .btn-lock { background: #ff9500; color: white; }
 .btn-lock:hover { background: #e08800; }
 .btn-unlock { background: #34c759; color: white; }
+.arch-badge { display: inline-block; background: #ff9500; color: white; border-radius: 5px; padding: 1px 6px; font-size: 10px; font-weight: 700; margin-left: 6px; vertical-align: middle; }
+.lrow.archived { opacity: 0.75; }
+.cm-ov { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
+.cm-box { background: white; border-radius: 14px; padding: 20px; max-width: 420px; width: 100%; box-shadow: 0 10px 40px rgba(0,0,0,0.2); }
+.cm-msg { font-size: 14px; color: #1d1d1f; line-height: 1.5; margin-bottom: 16px; }
+.cm-row { display: flex; justify-content: flex-end; gap: 8px; }
 .btn-unlock:hover { background: #28a745; }
 .col-name { font-size: 14px; font-weight: 600; color: #1d1d1f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-meta { font-size: 12px; color: #aeaeb2; margin-top: 2px; }
@@ -1843,7 +1873,8 @@ header h1 { font-size: 18px; font-weight: 700; color: #1d1d1f; }
   </div>
 </div>
 <scr` + `ipt>
-var allCols = [], curTag = null, curLinks = [], isSessionUnlocked = false;
+var allCols = [], curTag = null, curLinks = [], visLinks = [], isSessionUnlocked = false, showArchived = false;
+try { showArchived = localStorage.getItem('col-show-archived') === '1'; } catch (e) {}
 var curSort = 'recent';
 
 function setSort(s) {
@@ -1862,47 +1893,83 @@ function sortedCols(cols) {
 }
 
 function updateSessionButtons() {
-  var hasLocked = allCols.some(function(c){ return c.locked; });
-  document.getElementById('session-lock-btn').style.display = (hasLocked && isSessionUnlocked) ? '' : 'none';
-  document.getElementById('session-unlock-btn').style.display = (hasLocked && !isSessionUnlocked) ? '' : 'none';
+  // Always offered: locked links can sit in ordinary collections too.
+  document.getElementById('session-lock-btn').style.display = isSessionUnlocked ? '' : 'none';
+  document.getElementById('session-unlock-btn').style.display = isSessionUnlocked ? 'none' : '';
 }
 
-fetch('/collections-data').then(function(r){ return r.json(); }).then(function(d){
-  allCols = d.collections || [];
-  isSessionUnlocked = d.unlocked || false;
-  document.getElementById('hcnt').textContent = allCols.length;
-  setSort('recent');
-  updateSessionButtons();
-});
+// fresh=1 skips the 20 s edge cache (counts change after lock/unlock).
+function reloadCols(fresh, then) {
+  fetch('/collections-data' + (fresh ? '?fresh=' + Date.now() : '')).then(function(r){ return r.json(); }).then(function(d){
+    allCols = d.collections || [];
+    isSessionUnlocked = d.unlocked || false;
+    document.getElementById('hcnt').textContent = allCols.length;
+    setSort(curSort);
+    updateSessionButtons();
+    if (then) then();
+  });
+}
+reloadCols(false);
 
 function unlockSession() {
-  var pw = prompt('Enter your password to unlock locked collections:');
+  var pw = prompt('Enter the lock password to show locked links and collections:');
   if (!pw) return;
   fetch('/unlock', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:pw})})
   .then(function(r){ return r.json(); })
   .then(function(d){
-    if (d.ok) { isSessionUnlocked = true; updateSessionButtons(); renderSidebar(sortedCols(allCols)); if (curTag) loadCol(curTag); }
+    if (d.ok) { reloadCols(true, function(){ if (curTag) loadCol(curTag); }); }
     else { alert('Wrong password.'); }
   });
 }
 
 function lockSession() {
   fetch('/lock', {method:'POST'}).then(function(){
-    isSessionUnlocked = false; updateSessionButtons(); renderSidebar(sortedCols(allCols));
-    if (curTag) { var col = allCols.find(function(c){ return c.tag === curTag; }); if (col && col.locked) loadCol(curTag); }
+    reloadCols(true, function(){ if (curTag) loadCol(curTag); });
   });
 }
 
-function setCollectionLock(tag, lock) {
-  fetch('/collection-meta?tag=' + encodeURIComponent(tag), {
-    method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({locked: lock ? 1 : 0})
-  }).then(function(){
-    var col = allCols.find(function(c){ return c.tag === tag; });
-    if (col) col.locked = lock;
-    updateSessionButtons();
-    renderSidebar(sortedCols(allCols));
-    loadCol(tag);
+// Small in-page confirm (resolves true/false), like the main page's.
+function askModal(msg, okLabel) {
+  return new Promise(function(resolve) {
+    var ov = document.createElement('div'); ov.className = 'cm-ov';
+    var box = document.createElement('div'); box.className = 'cm-box';
+    var p = document.createElement('div'); p.className = 'cm-msg'; p.textContent = msg;
+    var row = document.createElement('div'); row.className = 'cm-row';
+    var no = document.createElement('button'); no.className = 'btn btn-gray'; no.textContent = 'Cancel';
+    var yes = document.createElement('button'); yes.className = 'btn btn-blue'; yes.textContent = okLabel;
+    function done(v) { document.body.removeChild(ov); resolve(v); }
+    no.onclick = function(){ done(false); }; yes.onclick = function(){ done(true); };
+    ov.onclick = function(e){ if (e.target === ov) done(false); };
+    row.appendChild(no); row.appendChild(yes); box.appendChild(p); box.appendChild(row); ov.appendChild(box);
+    document.body.appendChild(ov); yes.focus();
   });
+}
+
+// Lock = every link with this tag goes to the Locked folder, and links given
+// this tag later are locked too. Remove lock = they come back out (unless
+// another locked collection holds them).
+function setCollectionLock(tag, lock) {
+  var col = allCols.find(function(c){ return c.tag === tag; });
+  var label = '"' + ((col && col.name) || tag) + '"';
+  var n = curLinks.length;
+  var msg = lock
+    ? 'Lock ' + label + '? Its ' + n + ' link' + (n === 1 ? '' : 's') + ' move to the Locked folder, and any link tagged ' + tag + ' later is locked too. Seeing them again needs the lock password.'
+    : 'Remove the lock from ' + label + '? Its links leave the Locked folder (except any that are also in another locked collection), and new links tagged ' + tag + ' are no longer locked.';
+  askModal(msg, lock ? 'Lock' : 'Remove lock').then(function(ok) {
+    if (!ok) return;
+    fetch('/collection-meta?tag=' + encodeURIComponent(tag), {
+      method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({locked: lock ? 1 : 0})
+    }).then(function(r){
+      if (r.status === 403) { alert('Unlock first (the Unlock button at the top).'); return; }
+      reloadCols(true, function(){ loadCol(tag); });
+    });
+  });
+}
+
+function toggleArchived() {
+  showArchived = !showArchived;
+  try { localStorage.setItem('col-show-archived', showArchived ? '1' : '0'); } catch (e) {}
+  if (curTag) loadCol(curTag);
 }
 
 function filterCols() {
@@ -1937,7 +2004,7 @@ function renderSidebar(cols) {
     var cls = 'col-item' + (c.tag === curTag ? ' active' : '') + (c.locked ? ' locked' : '');
     html += '<div class="' + cls + '" data-tag="' + esc(c.tag) + '">';
     html += '<div class="col-name">' + (c.locked ? (isSessionUnlocked ? '&#128275; ' : '&#128274; ') : '') + esc(c.name || c.tag) + '</div>';
-    html += '<div class="col-meta">' + c.count + ' links';
+    html += '<div class="col-meta">' + (c.count === null ? 'Locked' : c.count + ' link' + (c.count === 1 ? '' : 's') + (c.archived ? ' (' + c.archived + ' archived)' : ''));
     if (c.latest) html += ' &middot; ' + fmtDate(c.latest);
     html += '</div></div>';
   }
@@ -1967,39 +2034,43 @@ function loadCol(tag) {
   main.innerHTML = '<div class="no-sel">Loading...</div>';
   fetch('/collection-links?tag=' + encodeURIComponent(tag)).then(function(r){ return r.json(); }).then(function(d){
     curLinks = d.links || [];
+    var nArch = curLinks.filter(function(l){ return l.archived_at; }).length;
+    visLinks = showArchived ? curLinks : curLinks.filter(function(l){ return !l.archived_at; });
     var lockBtn = col.locked
       ? '<button class="btn btn-lock" onclick="setCollectionLock(\\'' + esc(tag) + '\\', false)">&#128275; Remove Lock</button>'
-      : '<button class="btn btn-gray" onclick="setCollectionLock(\\'' + esc(tag) + '\\', true)">&#128274; Lock this</button>';
+      : '<button class="btn btn-gray" onclick="setCollectionLock(\\'' + esc(tag) + '\\', true)">&#128274; Lock collection</button>';
     var html = '<div class="mhead">';
     html += '<input class="mtitle" id="mtitle" value="' + esc(col.name || col.tag) + '" onblur="saveMeta()">';
     html += '<textarea class="mdesc" id="mdesc" rows="2" placeholder="Add a description..." onblur="saveMeta()">' + esc(col.description || '') + '</textarea>';
     html += '<div class="mactions">';
-    html += '<button class="btn btn-blue" onclick="openAll()">&#128193; Open all (' + curLinks.length + ')</button>';
+    html += '<button class="btn btn-blue" onclick="openAll()">&#128193; Open all (' + visLinks.length + ')</button>';
     html += '<button class="btn btn-gray" onclick="copyUrls(this)">&#8682; Copy URLs</button>';
     html += lockBtn;
-    html += '<span class="mcnt">' + curLinks.length + ' links';
+    if (nArch) html += '<button class="btn btn-gray" onclick="toggleArchived()">' + (showArchived ? 'Hide archived' : 'Show archived (' + nArch + ')') + '</button>';
+    html += '<span class="mcnt">' + visLinks.length + ' links';
+    if (nArch && !showArchived) html += ' &middot; ' + nArch + ' archived hidden';
     if (col.latest) html += ' &middot; ' + fmtDate(col.latest);
     html += '</span></div></div>';
     html += '<div class="links-list">';
-    if (curLinks.length) {
-      for (var i = 0; i < curLinks.length; i++) {
-        var l = curLinks[i];
+    if (visLinks.length) {
+      for (var i = 0; i < visLinks.length; i++) {
+        var l = visLinks[i];
         var h = hostname(l.url);
-        html += '<div class="lrow">';
+        html += '<div class="lrow' + (l.archived_at ? ' archived' : '') + '">';
         if (l.thumbnail) {
           html += '<img class="ltimg" src="' + esc(l.thumbnail) + '" loading="lazy" onerror="favFallback(this,\\'' + h + '\\')">';
         } else {
           html += '<img class="lfav" src="https://www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32" onerror="this.style.display=\\'none\\'">';
         }
         html += '<div class="linfo">';
-        html += '<div class="ltitle"><a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.title || l.url) + '</a></div>';
+        html += '<div class="ltitle"><a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.title || l.url) + '</a>' + (l.archived_at ? '<span class="arch-badge">Archived</span>' : '') + '</div>';
         html += '<div class="lurl">' + esc(h) + '</div>';
         html += '</div>';
         html += '<div class="ldate">' + fmtDate(l.created_at) + '</div>';
         html += '</div>';
       }
     } else {
-      html += '<div class="empty">No links in this collection</div>';
+      html += '<div class="empty">' + (nArch ? 'Only archived links here. Use Show archived to see them.' : 'No links in this collection') + '</div>';
     }
     html += '</div>';
     main.innerHTML = html;
@@ -2026,8 +2097,8 @@ function saveMeta() {
 }
 
 function openAll() {
-  window._openAllUrls = curLinks.map(function(l) { return l.url; });
-  var items = curLinks.map(function(l) {
+  window._openAllUrls = visLinks.map(function(l) { return l.url; });
+  var items = visLinks.map(function(l) {
     var u = String(l.url || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
     var t = esc(l.title || l.url);
     var h = hostname(l.url);
@@ -2036,7 +2107,7 @@ function openAll() {
       : '<img src="https://www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32" onerror="this.style.visibility=\\'hidden\\'">';
     return '<a href="' + u + '" target="_blank">' + img + '<span class="lt">' + t + '</span></a>';
   }).join('');
-  var cnt = curLinks.length;
+  var cnt = visLinks.length;
   var html = '<html><head><meta charset="UTF-8"><title>Open All Links</title>'
     + '<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;padding:32px}'
     + '.card{background:white;border-radius:14px;padding:24px;max-width:680px;margin:0 auto;box-shadow:0 2px 16px rgba(0,0,0,.08)}'
@@ -2061,7 +2132,7 @@ function openAll() {
 }
 
 function copyUrls(btn) {
-  var urls = curLinks.map(function(l){ return l.url; }).join('\\n');
+  var urls = visLinks.map(function(l){ return l.url; }).join('\\n');
   navigator.clipboard.writeText(urls).then(function(){
     var orig = btn.textContent;
     btn.textContent = 'Copied!';
@@ -2083,6 +2154,45 @@ function copyUrls(btn) {
 	  const { results } = await env.links_db.prepare('SELECT tag FROM tag_metadata WHERE locked = 1').all();
 	  return (results as any[]).map((r: any) => r.tag);
 	} catch { return []; }
+  }
+
+  // ONE lock: a link is hidden iff links.is_private = 1 (it lives in the
+  // Locked folder). A "locked collection" is a shortcut on top of that:
+  // tag_metadata.locked = 1 means every link carrying that tag gets
+  // is_private = 1 -- now and whenever tags are written later. Call this
+  // after anything that writes tags (pass the ids touched when known).
+  // SQL fragment matching a tag inside the comma-separated tags column.
+  function tagMatchSql(col = 'tags') {
+	return `(',' || replace(${col}, ', ', ',') || ',') LIKE ? ESCAPE '\\'`;
+  }
+  function tagMatchParam(tag: string) {
+	return '%,' + tag.replace(/[\\%_]/g, (c) => '\\' + c) + ',%';
+  }
+  async function enforceAutoLock(env: Env, ids?: Array<number | string>): Promise<number> {
+	const locked = await getLockedTags(env);
+	if (!locked.length) return 0;
+	const tagCond = '(' + locked.map(() => tagMatchSql()).join(' OR ') + ')';
+	const tagParams = locked.map(tagMatchParam);
+	const base = 'UPDATE links SET is_private = 1 WHERE is_private = 0 AND tags IS NOT NULL AND ' + tagCond;
+	if (!ids) {
+	  const r = await env.links_db.prepare(base).bind(...tagParams).run();
+	  return r.meta?.changes || 0;
+	}
+	const clean = ids.map(Number).filter((n) => Number.isFinite(n));
+	const size = Math.max(10, 95 - tagParams.length);   // D1: 100 bound params max
+	let changed = 0;
+	for (let i = 0; i < clean.length; i += size) {
+	  const chunk = clean.slice(i, i + size);
+	  const r = await env.links_db.prepare(base + ' AND id IN (' + chunk.map(() => '?').join(',') + ')').bind(...tagParams, ...chunk).run();
+	  changed += r.meta?.changes || 0;
+	}
+	return changed;
+  }
+
+  // Locked collections a link belongs to (for refusing to unlock it alone).
+  function lockedTagsOf(tags: string | null, locked: string[]): string[] {
+	const own = (tags || '').split(',').map((t) => t.trim()).filter(Boolean);
+	return own.filter((t) => locked.includes(t));
   }
 
   // Short edge-cache (Cloudflare's own Cache API, separate from and much
@@ -2263,12 +2373,11 @@ button:hover { background: #0077ed; }
 		  const { results } = await env.links_db.prepare(
 			'SELECT tags FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL AND archived_at IS NULL AND is_private = 0'
 		  ).all();
-		  const locked = isUnlocked(request) ? [] : await getLockedTags(env);
 		  const tagMap: Record<string, number> = {};
 		  results.forEach((row: any) => {
 			if (row.tags) row.tags.split(',').forEach((t: string) => {
 			  const tag = t.trim();
-			  if (tag && !locked.includes(tag)) tagMap[tag] = (tagMap[tag] || 0) + 1;
+			  if (tag) tagMap[tag] = (tagMap[tag] || 0) + 1;
 			});
 		  });
 		  return new Response(JSON.stringify(tagMap), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -2276,9 +2385,10 @@ button:hover { background: #0077ed; }
 	  }
 
 	  if (request.method === 'GET' && path === '/tags-admin') {
-		return withEdgeCache(request, ctx, '', async () => {
+		// Tags that only exist on locked links stay hidden until unlocked.
+		return withEdgeCache(request, ctx, isUnlocked(request) ? 'u1' : 'u0', async () => {
 		  const { results } = await env.links_db.prepare(
-			'SELECT tags FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL'
+			'SELECT tags FROM links WHERE tags IS NOT NULL AND tags != "" AND deleted_at IS NULL' + (isUnlocked(request) ? '' : ' AND is_private = 0')
 		  ).all();
 		  const tagMap: Record<string, number> = {};
 		  results.forEach((row: any) => {
@@ -2304,6 +2414,7 @@ button:hover { background: #0077ed; }
 		if (stmts.length) await env.links_db.batch(stmts);
 		try { await env.links_db.prepare('DELETE FROM tag_metadata WHERE tag = ?').bind(toTag).run(); } catch {}
 		try { await env.links_db.prepare('UPDATE tag_metadata SET tag = ?, name = NULL WHERE tag = ?').bind(toTag, fromTag).run(); } catch {}
+		await enforceAutoLock(env, (affected as any[]).map((r: any) => r.id));
 		return new Response(JSON.stringify({ ok: true, updated: stmts.length }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 
@@ -2335,22 +2446,34 @@ button:hover { background: #0077ed; }
 		// request. It's also written to unconditionally elsewhere
 		// (rename-tag, delete-tag, /collection-meta) with no such guard, so
 		// those already assumed it exists.
-		return withEdgeCache(request, ctx, isUnlocked(request) ? 'u1' : 'u0', async () => {
-		  const { results: rows } = await env.links_db.prepare('SELECT tags, created_at FROM links WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags != \'\'').all();
-		  const tagMap = new Map<string, { count: number; latest: string; earliest: string }>();
+		// Locked links (Locked folder) are left out unless unlocked. Locked
+		// collections still appear (with a padlock, no count) so they can be
+		// unlocked from here. `archived` = how many of `count` are archived.
+		const unlocked = isUnlocked(request);
+		return withEdgeCache(request, ctx, unlocked ? 'u1' : 'u0', async () => {
+		  const { results: rows } = await env.links_db.prepare('SELECT tags, created_at, archived_at FROM links WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags != \'\'' + (unlocked ? '' : ' AND is_private = 0')).all();
+		  const tagMap = new Map<string, { count: number; archived: number; latest: string; earliest: string }>();
 		  for (const row of rows as any[]) {
 			const tags = row.tags.split(',').map((t: string) => t.trim()).filter(Boolean);
 			for (const tag of tags) {
 			  const ex = tagMap.get(tag);
-			  if (ex) { ex.count++; if (row.created_at > ex.latest) ex.latest = row.created_at; if (row.created_at < ex.earliest) ex.earliest = row.created_at; }
-			  else tagMap.set(tag, { count: 1, latest: row.created_at, earliest: row.created_at });
+			  const arch = row.archived_at ? 1 : 0;
+			  if (ex) { ex.count++; ex.archived += arch; if (row.created_at > ex.latest) ex.latest = row.created_at; if (row.created_at < ex.earliest) ex.earliest = row.created_at; }
+			  else tagMap.set(tag, { count: 1, archived: arch, latest: row.created_at, earliest: row.created_at });
 			}
 		  }
 		  const { results: meta } = await env.links_db.prepare('SELECT * FROM tag_metadata').all();
 		  const metaMap: Record<string, any> = {};
 		  (meta as any[]).forEach((m: any) => { metaMap[m.tag] = m; });
+		  for (const m of meta as any[]) {
+			if (m.locked && !tagMap.has(m.tag)) tagMap.set(m.tag, { count: 0, archived: 0, latest: '', earliest: '' });
+		  }
 		  const collections = Array.from(tagMap.entries())
-			.map(([tag, d]) => ({ tag, count: d.count, latest: d.latest, earliest: d.earliest, name: metaMap[tag]?.name || null, description: metaMap[tag]?.description || null, locked: metaMap[tag]?.locked ? true : false }))
+			.map(([tag, d]) => {
+			  const locked = metaMap[tag]?.locked ? true : false;
+			  const hide = locked && !unlocked;
+			  return { tag, count: hide ? null : d.count, archived: hide ? null : d.archived, latest: d.latest, earliest: d.earliest, name: metaMap[tag]?.name || null, description: metaMap[tag]?.description || null, locked };
+			})
 			.sort((a, b) => (b.latest > a.latest ? 1 : -1));
 		  return new Response(JSON.stringify({ collections, unlocked: isUnlocked(request) }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 		});
@@ -2359,12 +2482,15 @@ button:hover { background: #0077ed; }
 	  if (request.method === 'GET' && path === '/collection-links') {
 		const tag = url.searchParams.get('tag') || '';
 		if (!tag) return new Response(JSON.stringify({ links: [] }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		const unlocked = isUnlocked(request);
 		const lockedTags = await getLockedTags(env);
-		if (lockedTags.includes(tag) && !isUnlocked(request)) {
+		if (lockedTags.includes(tag) && !unlocked) {
 		  return new Response(JSON.stringify({ links: [], locked: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 		}
+		// Archived links are included (the page shows them behind a toggle);
+		// locked links only when unlocked.
 		const { results } = await env.links_db.prepare(
-		  'SELECT * FROM links WHERE deleted_at IS NULL AND (tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?) ORDER BY created_at DESC'
+		  'SELECT * FROM links WHERE deleted_at IS NULL' + (unlocked ? '' : ' AND is_private = 0') + ' AND (tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?) ORDER BY created_at DESC'
 		).bind(tag, tag + ',%', '%,' + tag, '%, ' + tag, '%,' + tag + ',%', '%, ' + tag + ',%').all();
 		const filtered = (results as any[]).filter((r: any) => r.tags.split(',').map((t: string) => t.trim()).includes(tag));
 		return new Response(JSON.stringify({ links: filtered }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -2374,13 +2500,32 @@ button:hover { background: #0077ed; }
 		const tag = url.searchParams.get('tag') || '';
 		if (!tag) return new Response(JSON.stringify({ error: 'tag required' }), { status: 400, headers: corsHeaders });
 		const body = await request.json() as { name?: string; description?: string; locked?: number };
+		// Unlocking a collection releases its links, so it needs the lock
+		// password session; locking only hides things, so it doesn't.
+		if (body.locked !== undefined && !body.locked && !isUnlocked(request)) {
+		  return new Response(JSON.stringify({ error: 'Unlock first' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		}
 		await env.links_db.prepare('INSERT OR IGNORE INTO tag_metadata (tag) VALUES (?)').bind(tag).run();
 		const fields: string[] = [], vals: any[] = [];
 		if (body.name !== undefined) { fields.push('name = ?'); vals.push(body.name); }
 		if (body.description !== undefined) { fields.push('description = ?'); vals.push(body.description); }
 		if (body.locked !== undefined) { fields.push('locked = ?'); vals.push(body.locked); }
 		if (fields.length) await env.links_db.prepare('UPDATE tag_metadata SET ' + fields.join(', ') + ' WHERE tag = ?').bind(...vals, tag).run();
-		return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		let changed = 0;
+		if (body.locked !== undefined && body.locked) {
+		  // Lock = move every link with this tag into the Locked folder.
+		  const r = await env.links_db.prepare('UPDATE links SET is_private = 1 WHERE is_private = 0 AND deleted_at IS NULL AND ' + tagMatchSql()).bind(tagMatchParam(tag)).run();
+		  changed = r.meta?.changes || 0;
+		} else if (body.locked !== undefined) {
+		  // Unlock = take its links out of the Locked folder, except those that
+		  // also belong to another locked collection.
+		  const others = (await getLockedTags(env)).filter((t) => t !== tag);
+		  const keep = others.map(() => ' AND NOT ' + tagMatchSql()).join('');
+		  const r = await env.links_db.prepare('UPDATE links SET is_private = 0 WHERE is_private = 1 AND deleted_at IS NULL AND ' + tagMatchSql() + keep)
+			.bind(tagMatchParam(tag), ...others.map(tagMatchParam)).run();
+		  changed = r.meta?.changes || 0;
+		}
+		return new Response(JSON.stringify({ ok: true, changed }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 
   if (request.method === 'POST' && path === '/unlock') {
@@ -2961,6 +3106,7 @@ function savePasted() {
 		// the CPU limit, the save has already succeeded and the cron/Index-now
 		// path simply sees it as 'error'.
 		const newId = (saved[0] as any).meta?.last_row_id;
+		if (newId) await enforceAutoLock(env, [newId]);
 		if (newId) ctx.waitUntil(indexLinkText(env, newId, cleanUrl).catch(() => {}));
 		return new Response(JSON.stringify({ ok: true, title: finalTitle }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
@@ -3017,6 +3163,7 @@ function savePasted() {
 		}
 		const res = await env.links_db.batch(statements);
 		const ids = res.filter((_: any, i: number) => i % 2 === 0).map((r: any) => r.meta?.last_row_id).filter((id: any) => typeof id === 'number');
+		await enforceAutoLock(env, ids);
 		return new Response(JSON.stringify({ saved: toInsert.length, skipped, ids }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
   
@@ -3071,13 +3218,8 @@ function savePasted() {
 			params.push(tag, tag + ',%', '%,' + tag, '%, ' + tag, '%,' + tag + ',%', '%, ' + tag + ',%');
 		  });
 		}
-		if (!isUnlocked(request)) {
-		  const lockedTags = await getLockedTags(env);
-		  lockedTags.forEach((tag: string) => {
-			conditions.push('(tags IS NULL OR tags = "" OR (tags != ? AND tags NOT LIKE ? AND tags NOT LIKE ? AND tags NOT LIKE ? AND tags NOT LIKE ? AND tags NOT LIKE ?))');
-			params.push(tag, tag + ',%', '%,' + tag, '%, ' + tag, '%,' + tag + ',%', '%, ' + tag + ',%');
-		  });
-		}
+		// No per-tag hiding: locked collections lock their links (is_private),
+		// and every view above already excludes is_private = 1.
   
 		const where = ' WHERE ' + conditions.join(' AND ');
 		// The single most frequently-called read in the app (every page
@@ -3200,7 +3342,8 @@ function savePasted() {
 		  else { newTags = Array.from(new Set([...existing, ...incoming])).join(', '); }
 		  await env.links_db.prepare('UPDATE links SET tags = ? WHERE id = ?').bind(newTags, id).run();
 		}
-		return new Response(JSON.stringify({ ok: true }), { headers: corsHeaders });
+		const lockedNow = await enforceAutoLock(env, body.ids);
+		return new Response(JSON.stringify({ ok: true, locked: lockedNow }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
   
 	  if (request.method === 'POST' && path.match(/^\/links\/\d+\/restore$/)) {
@@ -3239,7 +3382,8 @@ function savePasted() {
 		const id = path.split('/')[2];
 		const body = await request.json() as { tags: string; description: string; thumbnail: string };
 		await env.links_db.prepare('UPDATE links SET tags = ?, description = ?, thumbnail = ? WHERE id = ?').bind(normalizeTags(body.tags || ''), body.description, body.thumbnail, id).run();
-		return new Response(JSON.stringify({ ok: true }), { headers: corsHeaders });
+		const nowLocked = await enforceAutoLock(env, [id]);
+		return new Response(JSON.stringify({ ok: true, locked: nowLocked > 0 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 	  if (request.method === 'PATCH' && path.match(/^\/links\/\d+\/read$/)) {
 		const id = path.split('/')[2];
@@ -3260,8 +3404,21 @@ function savePasted() {
 	  if (request.method === 'PATCH' && path.match(/^\/links\/\d+\/private$/)) {
 		const id = path.split('/')[2];
 		const body = await request.json() as { is_private: number };
-		await env.links_db.prepare('UPDATE links SET is_private = ? WHERE id = ?').bind(body.is_private, id).run();
-		return new Response(JSON.stringify({ ok: true }), { headers: corsHeaders });
+		if (!body.is_private) {
+		  // Taking a link out of the Locked folder needs the lock session, and
+		  // isn't possible while it's in a locked collection (the rule would
+		  // just lock it again).
+		  if (!isUnlocked(request)) {
+			return new Response(JSON.stringify({ error: 'Unlock first' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		  }
+		  const row = await env.links_db.prepare('SELECT tags FROM links WHERE id = ?').bind(id).first() as any;
+		  const inLocked = lockedTagsOf(row?.tags || '', await getLockedTags(env));
+		  if (inLocked.length) {
+			return new Response(JSON.stringify({ error: 'in_locked_collection', collections: inLocked }), { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		  }
+		}
+		await env.links_db.prepare('UPDATE links SET is_private = ? WHERE id = ?').bind(body.is_private ? 1 : 0, id).run();
+		return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 	  if (request.method === 'DELETE' && path.match(/^\/links\/\d+$/)) {
 		const id = path.split('/')[2];
@@ -3325,6 +3482,7 @@ function savePasted() {
 		if (!dry && changes.length) {
 		  const stmts = changes.map(c => env.links_db.prepare('UPDATE links SET tags = ? WHERE id = ?').bind(c.newTags, c.id));
 		  await env.links_db.batch(stmts);
+		  await enforceAutoLock(env, changes.map(c => c.id));
 		}
 		const PREVIEW_LIMIT = 50;
 		return new Response(JSON.stringify({

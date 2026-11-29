@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-11-29 — One lock; archived links in Collections
+
+### Changed
+
+**One lock instead of two**
+- Before: two separate locks shared one password — a per-link lock (Locked folder, `is_private`) and a per-tag lock (locked collection) that hid links by tag in every query. In the live data they overlapped completely (every link with a locked tag was already in the Locked folder), so the same job was being done twice by hand
+- Now `links.is_private` is the only thing that hides a link. *Lock collection* is a shortcut: it sets `is_private = 1` on every link with that tag, and `enforceAutoLock()` locks any link that gets the tag later (save, batch import, edit, bulk tag, tag rename, auto-tagging rules)
+- *Remove lock* on a collection needs the lock session and releases its links except those also in another locked collection
+- Unlocking a single link needs the lock session (`403` otherwise) and is refused while it's in a locked collection (`409 in_locked_collection`), with an explanation in the UI
+- Removed the per-locked-tag `NOT LIKE` filters from `/links` and `/tags`
+- Migration `worker/migrations/single_lock.sql` (dry run on live data: 0 links change)
+
+### Bug Fixes
+
+**Locked links visible in Collections**
+- `/collections-data` and `/collection-links` ignored the Locked folder: a locked link with an ordinary tag showed in that collection without the password (same class of leak fixed for search/Archive on 2026-09-13; not triggered in the live data). Both now leave locked links out unless unlocked; locked collections still list (padlock, no count) so they can be unlocked
+- Tag Manager (`/tags-admin`) no longer lists tags that only exist on locked links while locked
+
+### New Features
+
+**Archived links in Collections**
+- Hidden by default with a *Show archived (n)* toggle (remembered per browser); archived rows get an orange *Archived* badge; *Open all* / *Copy URLs* follow what's shown
+- Sidebar shows "N links (n archived)"
+- Collections page: Unlock/Lock buttons always shown; lock/unlock asks with an in-page confirmation that says what will happen
+
+---
 ## 2026-11-29 — Search inside saved pages
 
 ### New Features

@@ -26,7 +26,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 - Tag links manually (comma-separated)
 - Auto-tagging rules by domain or keyword
 - Tag cloud for filtering
-- **Collections view** — browse all tags as folders with link count and last-updated date, edit collection name/description, open all links at once
+- **Collections view** — every tag is also a collection (a link can be in several). Browse them with link count and last-updated date, edit a display name/description, open all links at once. Archived links are hidden behind a *Show archived* toggle and badged
 
 ### Import, Export & Safari
 - **Bookmarks file import** — standard `bookmarks.html` from Safari, Chrome, Edge, Firefox, Linkwarden, Raindrop or Pinboard. Folders and `TAGS` become tags, original save dates are kept, already-saved links are skipped, and every link in a batch gets a tag like `imported-2026-11-29-1014, chrome` so a whole import can be found or removed later
@@ -37,7 +37,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 ### Management
 - Archive and unarchive links
 - Soft-delete with trash/restore
-- Mark links as private (hidden from public view)
+- **One lock** — a locked link lives in the Locked folder and is hidden everywhere (All, Archive, search, tags, Collections) until unlocked with a second password. *Lock collection* is a shortcut: it locks every link with that tag, and any link given the tag later
 - Bulk select, delete, archive, tag, export
 - Re-fetch metadata on demand
 

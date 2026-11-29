@@ -107,27 +107,12 @@ describe("admin worker", () => {
 		expect(html).not.toContain('<img src=x onerror=alert(1)>');
 	});
 
-	it("does not hide untagged links when locked tags are filtered", async () => {
+	it("hides only locked (is_private) links; untagged links stay visible", async () => {
 		await env.links_db
-			.prepare("INSERT INTO links (url, title, tags) VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)")
-			.bind(
-				"https://example.com/untagged",
-				"Untagged",
-				null,
-				"https://example.com/open",
-				"Open",
-				"reading",
-				"https://example.com/locked",
-				"Locked",
-				"secret",
-			)
+			.prepare("INSERT INTO links (url, title, tags, is_private) VALUES ('https://u/', 'Untagged', NULL, 0), ('https://o/', 'Open', 'reading', 0), ('https://l/', 'Locked', 'secret', 1)")
 			.run();
-		await env.links_db.prepare("INSERT INTO tag_metadata (tag, locked) VALUES (?, 1)").bind("secret").run();
-
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(authedRequest("http://example.com/links"), { ...env, API_TOKEN }, ctx);
-		await waitOnExecutionContext(ctx);
-
+		await env.links_db.prepare("INSERT INTO tag_metadata (tag, locked) VALUES ('secret', 1)").run();
+		const response = await worker.fetch(authedRequest("http://example.com/links"), { ...env, API_TOKEN }, createExecutionContext());
 		const data = (await response.json()) as { results: Array<{ title: string }> };
 		expect(data.results.map((link) => link.title).sort()).toEqual(["Open", "Untagged"]);
 	});
@@ -561,5 +546,106 @@ describe("admin worker", () => {
 		expect(row.body.startsWith("START")).toBe(true);
 		expect(row.body).not.toContain("ENDMARKER");
 		expect(row.body.length).toBeLessThanOrEqual(30000);
+	});
+
+	// ---- One lock: collections lock their links (is_private) ----
+	const UNLOCK = "unlocked=true";
+	function req(path: string, init: { method?: string; body?: unknown; unlocked?: boolean } = {}) {
+		const headers: Record<string, string> = { Authorization: `Bearer ${API_TOKEN}`, "Content-Type": "application/json" };
+		if (init.unlocked) headers.Cookie = UNLOCK;
+		return worker.fetch(
+			new IncomingRequest("http://example.com" + path, { method: init.method || "GET", headers, body: init.body === undefined ? undefined : JSON.stringify(init.body) }),
+			{ ...env, API_TOKEN },
+			createExecutionContext(),
+		);
+	}
+	async function seedCollections() {
+		await env.links_db
+			.prepare(
+				"INSERT INTO links (id, url, title, tags, is_private, archived_at) VALUES " +
+					"(1, 'https://a/', 'A', 'diary, notes', 0, NULL), (2, 'https://b/', 'B', 'diary', 0, NULL), " +
+					"(3, 'https://c/', 'C', 'recipes', 1, NULL), (4, 'https://d/', 'D', 'recipes', 0, '2026-01-01'), " +
+					"(5, 'https://e/', 'E', 'recipes', 0, NULL), (6, 'https://f/', 'F', 'diary, health', 0, NULL), (7, 'https://g/', 'G', 'my_x', 0, NULL)",
+			)
+			.run();
+	}
+	const privOf = async () =>
+		Object.fromEntries(((await env.links_db.prepare("SELECT id, is_private FROM links ORDER BY id").all()).results as any[]).map((r) => [r.id, r.is_private]));
+
+	it("locking a collection locks its links and hides them everywhere", async () => {
+		await seedCollections();
+		const res = await req("/collection-meta?tag=diary", { method: "PATCH", body: { locked: 1 } });
+		expect(await res.json()).toEqual({ ok: true, changed: 3 });
+		expect(await privOf()).toMatchObject({ 1: 1, 2: 1, 6: 1, 3: 1, 4: 0, 5: 0, 7: 0 });
+
+		const links = (await (await req("/links")).json()) as any;
+		expect(links.results.map((l: any) => l.title).sort()).toEqual(["E", "G"]);
+		const tags = (await (await req("/tags")).json()) as any;
+		expect(Object.keys(tags).sort()).toEqual(["my_x", "recipes"]);
+
+		const cols = (await (await req("/collections-data?fresh=1")).json()) as any;
+		const diary = cols.collections.find((c: any) => c.tag === "diary");
+		expect(diary).toMatchObject({ locked: true, count: null });
+		expect(cols.collections.find((c: any) => c.tag === "notes")).toBeUndefined(); // only on a locked link
+		expect(await (await req("/collection-links?tag=diary")).json()).toEqual({ links: [], locked: true });
+	});
+
+	it("tags that only match by LIKE wildcard are not locked (my_x vs myax)", async () => {
+		await env.links_db.prepare("INSERT INTO links (id, url, tags) VALUES (1, 'https://a/', 'my_x'), (2, 'https://b/', 'myax')").run();
+		await req("/collection-meta?tag=my_x", { method: "PATCH", body: { locked: 1 } });
+		expect(await privOf()).toEqual({ 1: 1, 2: 0 });
+	});
+
+	it("links later given a locked collection's tag are locked automatically", async () => {
+		await seedCollections();
+		await req("/collection-meta?tag=diary", { method: "PATCH", body: { locked: 1 } });
+		// batch import
+		const b = (await (await req("/links/batch", { method: "POST", body: { links: [{ url: "https://n1/", tags: "Diary" }, { url: "https://n2/", tags: "other" }] } })).json()) as any;
+		const imported = (await env.links_db.prepare(`SELECT url, is_private FROM links WHERE id IN (${b.ids.join(",")}) ORDER BY id`).all()).results;
+		expect(imported).toEqual([{ url: "https://n1/", is_private: 1 }, { url: "https://n2/", is_private: 0 }]);
+		// edit
+		const e = (await (await req("/links/5/edit", { method: "PATCH", body: { tags: "recipes, diary", description: "", thumbnail: "" } })).json()) as any;
+		expect(e.locked).toBe(true);
+		// bulk tag
+		const bt = (await (await req("/links/batch-tag", { method: "PATCH", body: { ids: [7], tags: "diary", mode: "append" } })).json()) as any;
+		expect(bt.locked).toBe(1);
+		expect(await privOf()).toMatchObject({ 5: 1, 7: 1 });
+	});
+
+	it("removing a collection's lock needs the lock session and keeps links held by another locked collection", async () => {
+		await seedCollections();
+		await req("/collection-meta?tag=diary", { method: "PATCH", body: { locked: 1 } });
+		await req("/collection-meta?tag=health", { method: "PATCH", body: { locked: 1 } });
+		const denied = await req("/collection-meta?tag=diary", { method: "PATCH", body: { locked: 0 } });
+		expect(denied.status).toBe(403);
+		expect(await privOf()).toMatchObject({ 1: 1, 2: 1, 6: 1 });
+
+		const ok = (await (await req("/collection-meta?tag=diary", { method: "PATCH", body: { locked: 0 }, unlocked: true })).json()) as any;
+		expect(ok.changed).toBe(2);
+		expect(await privOf()).toMatchObject({ 1: 0, 2: 0, 6: 1 }); // 6 is also in locked "health"
+	});
+
+	it("unlocking a single link needs the lock session and is refused inside a locked collection", async () => {
+		await seedCollections();
+		await req("/collection-meta?tag=diary", { method: "PATCH", body: { locked: 1 } });
+		expect((await req("/links/3/private", { method: "PATCH", body: { is_private: 0 } })).status).toBe(403);
+		const refused = await req("/links/1/private", { method: "PATCH", body: { is_private: 0 }, unlocked: true });
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toEqual({ error: "in_locked_collection", collections: ["diary"] });
+		expect((await req("/links/3/private", { method: "PATCH", body: { is_private: 0 }, unlocked: true })).status).toBe(200);
+		expect(await privOf()).toMatchObject({ 1: 1, 3: 0 });
+	});
+
+	it("collections never show locked links unless unlocked, and report archived counts", async () => {
+		await seedCollections(); // link 3 is locked with the ordinary tag "recipes"; link 4 is archived
+		const locked = (await (await req("/collection-links?tag=recipes")).json()) as any;
+		expect(locked.links.map((l: any) => l.id).sort()).toEqual([4, 5]);
+		const cols = (await (await req("/collections-data?fresh=2")).json()) as any;
+		expect(cols.collections.find((c: any) => c.tag === "recipes")).toMatchObject({ count: 2, archived: 1, locked: false });
+
+		const unlocked = (await (await req("/collection-links?tag=recipes", { unlocked: true })).json()) as any;
+		expect(unlocked.links.map((l: any) => l.id).sort()).toEqual([3, 4, 5]);
+		const admin = (await (await req("/tags-admin")).json()) as any[];
+		expect(admin.find((t) => t.tag === "recipes").count).toBe(2);
 	});
 });
