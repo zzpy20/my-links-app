@@ -2413,7 +2413,10 @@ button:hover { background: #0077ed; }
 	const slot = Math.min(slots - 1, Math.max(0, parseInt(url.searchParams.get('slot') || '0') || 0));
 	if (url.searchParams.get('enqueue') === '1') await enqueueMissingPageText(env);
 	const counts = await indexPendingPageText(env, n, slot, slots);
-	return new Response(JSON.stringify({ ...counts, ...(await pageTextStatus(env)) }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+	// Only this call's counts: the full status scans every page_text row, and
+	// running it per call made a ~500-link backfill read ~750k D1 rows. The
+	// /import page keeps a running total and reloads the full status at the end.
+	return new Response(JSON.stringify(counts), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
 
   if (request.method === 'GET' && path === '/export/bookmarks.html') {
@@ -2778,14 +2781,18 @@ function indexPageText() {
   var btn = document.getElementById('pt-btn');
   ptRunning = true; btn.disabled = true; btn.textContent = 'Indexing...';
   document.getElementById('pt-bar-wrap').style.display = '';
-  var active = 0, stopped = [false, false, false, false];
+  var active = 0, stopped = [false, false, false, false], tally = null;
   function call(slot, enqueue) {
     return fetch('/page-text/index?slots=4&slot=' + slot + (enqueue ? '&enqueue=1' : ''), { method: 'POST' })
       .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function(d) {
-        showPageTextStatus(d);
-        btn.textContent = 'Indexing... ' + d.pending + ' left';
-        if (!d.processed || !d.pending) stopped[slot] = true;
+        if (tally) {
+          tally.ok += d.ok; tally.empty += d.empty; tally.error += d.error;
+          tally.pending = Math.max(0, tally.pending - d.processed);
+          showPageTextStatus(tally);
+          btn.textContent = 'Indexing... ' + tally.pending + ' left';
+        }
+        if (!d.processed) stopped[slot] = true;
       });
   }
   function worker(slot) {
@@ -2793,11 +2800,13 @@ function indexPageText() {
     call(slot, false).catch(function() { stopped[slot] = true; }).then(function(){ worker(slot); });
   }
   function finish() { ptRunning = false; loadPageTextStatus(); }
-  // First call also queues any link that has no page_text row yet; then four
-  // parallel workers each take their own share of the queue.
-  call(0, true).catch(function(){}).then(function() {
-    for (var i = 0; i < 4; i++) { active++; stopped[i] = false; worker(i); }
-  });
+  // First call also queues any link that has no page_text row yet; then read
+  // the full status once and let four parallel workers each take their share.
+  call(0, true).catch(function(){})
+    .then(function(){ return fetch('/page-text/status').then(function(r){ return r.json(); }); })
+    .then(function(d) { tally = d; showPageTextStatus(d); })
+    .catch(function(){})
+    .then(function() { for (var i = 0; i < 4; i++) { active++; worker(i); } });
 }
 
 loadPageTextStatus();

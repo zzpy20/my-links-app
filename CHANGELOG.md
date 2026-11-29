@@ -15,6 +15,7 @@
   - fetching page text separately from metadata, streaming it through HTMLRewriter and stopping after 800 KB, with the strict and fallback text collected in one pass
   - indexing after the response is sent (`ctx.waitUntil`) for saves and refetches — a CPU kill can no longer fail a save; the link is just marked `error`
   - cron indexes 1 link per run
+  - `/page-text/index` returns only that call's counts instead of the full status (which scans every page_text row): the first backfill read ~750k D1 rows that way. The Import page keeps a running tally and reloads the full status once at the end
 
 ### Design notes
 - Plain table + `LIKE`, not FTS5: D1 can't `wrangler d1 export` databases containing virtual tables, and that export is the documented backup

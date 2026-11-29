@@ -465,7 +465,7 @@ describe("admin worker", () => {
 		expect(statusBefore).toEqual({ total: 2, ok: 0, empty: 0, error: 0, pending: 2 });
 
 		const r1 = (await (await post("/page-text/index?enqueue=1")).json()) as any;
-		expect(r1).toMatchObject({ processed: 1, ok: 1, pending: 1 });
+		expect(r1).toEqual({ processed: 1, ok: 1, empty: 0, error: 0 });
 
 		const ctx = createExecutionContext();
 		await worker.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as any, { ...env, API_TOKEN } as any, ctx);
