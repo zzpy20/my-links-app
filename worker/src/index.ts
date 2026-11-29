@@ -432,7 +432,7 @@ const PAGE_TEXT_MAX = 30000;
   .tfi { padding: 4px 24px 10px; font-size: 12px; color: #6e6e73; display: flex; align-items: center; gap: 8px; }
   .ctb { font-size: 12px; color: #0071e3; background: none; border: none; cursor: pointer; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; padding: 16px 24px 24px; }
-  .card { background: white; border-radius: 14px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.08); cursor: pointer; position: relative; }
+  .card { background: white; border-radius: 14px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.08); position: relative; }
   .card:hover { box-shadow: 0 4px 16px rgba(0,0,0,0.12); }
   .card.unread { border-left: 3px solid #0071e3; }
   .cthumb { width: 100%; height: 160px; object-fit: cover; display: block; background: #e5e5e5; }
@@ -443,7 +443,15 @@ const PAGE_TEXT_MAX = 30000;
   .nbox { font-size: 13px; color: #3a3a3c; background: #f5f5f7; border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; min-height: 32px; cursor: pointer; white-space: pre-wrap; word-break: break-word; border: 1px solid transparent; }
   .nbox:hover { border-color: #d2d2d7; }
   .nph { color: #aeaeb2; }
-  .curl { font-size: 12px; color: #0071e3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-bottom: 8px; }
+  .curl { display: block; font-size: 12px; color: #0071e3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-bottom: 8px; text-decoration: none; max-width: 100%; width: fit-content; }
+  .curl:hover, .lurl:hover { text-decoration: underline; }
+  .tlink { color: inherit; text-decoration: none; }
+  .tlink:hover { color: #0071e3; text-decoration: underline; }
+  .cimglink, .limglink { display: block; flex-shrink: 0; }
+  .tag.clk { cursor: pointer; transition: box-shadow .12s, filter .12s; }
+  .tag.clk:hover { filter: brightness(0.95); box-shadow: inset 0 0 0 1px currentColor; }
+  .tag.clk.on { box-shadow: inset 0 0 0 1.5px currentColor; }
+  .ltags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .ctags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; align-items: center; }
   .tag { background: #f0f0f5; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600; color: #6e6e73; }
   .cdate { font-size: 11px; color: #aeaeb2; }
@@ -452,7 +460,7 @@ const PAGE_TEXT_MAX = 30000;
   .card:hover .cact, .li:hover .cact { display: flex; }
   .abtn { background: rgba(0,0,0,0.55); color: white; border: none; border-radius: 50%; width: 28px; height: 28px; cursor: pointer; font-size: 13px; display: flex; align-items: center; justify-content: center; }
   .list { display: flex; flex-direction: column; gap: 10px; padding: 16px 24px 24px; }
-  .li { background: white; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); display: flex; gap: 14px; align-items: flex-start; padding: 14px; cursor: pointer; position: relative; }
+  .li { background: white; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); display: flex; gap: 14px; align-items: flex-start; padding: 14px; position: relative; }
   .li:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.12); }
   .li.unread { border-left: 3px solid #0071e3; }
   .lthumb { width: 80px; height: 80px; object-fit: cover; border-radius: 8px; flex-shrink: 0; display: block; }
@@ -463,7 +471,7 @@ const PAGE_TEXT_MAX = 30000;
   .tsnip { font-size: 12px; color: #6e6e73; background: #fffbea; border-radius: 6px; padding: 5px 8px; margin-bottom: 8px; line-height: 1.45; word-break: break-word; }
   .tsnip mark { background: #ffe066; color: #1d1d1f; border-radius: 2px; padding: 0 1px; }
   .lmeta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
-  .lurl { font-size: 12px; color: #0071e3; }
+  .lurl { font-size: 12px; color: #0071e3; text-decoration: none; }
   .ldate { font-size: 11px; color: #aeaeb2; }
   .li .cact { top: 10px; right: 10px; }
   .empty { text-align: center; padding: 80px 24px; color: #aeaeb2; }
@@ -740,15 +748,16 @@ const PAGE_TEXT_MAX = 30000;
   var curConfirmResolve = null;
   var curTab = 'all';
   
-  function switchTab(tab) {
+  function switchTab(tab, tags) {
 	curTab = tab;
 	curPage = 1;
 	curSearch = '';
 	selectedIds.clear();
 	document.getElementById('search').value = '';
 	document.getElementById('sclear').style.display = 'none';
-	at = [];
+	at = tags ? tags.slice() : [];
 	document.getElementById('tfi').style.display = 'none';
+	if (at.length) { document.getElementById('tfi').style.display = 'flex'; document.getElementById('tlbl').textContent = at.join(', '); }
 	document.getElementById('tab-bar').classList.remove('search-mode');
 	document.getElementById('search-hint').classList.remove('visible');
 	['all','archive','private'].forEach(function(t) {
@@ -871,6 +880,38 @@ const PAGE_TEXT_MAX = 30000;
 	load(undefined, 1);
   }
   
+  // Clicking a tag on a card filters by it (a second click removes it).
+  // Search and the Locked tab have no tag filter, so leave them for All.
+  function filterByTag(t) {
+	var searching = curSearch.trim().length > 0;
+	if (!tagPanelTab()) { switchTab('all', [t]); window.scrollTo({top: 0, behavior: 'smooth'}); return; }
+	if (searching) {
+	  document.getElementById('search').value = '';
+	  document.getElementById('sclear').style.display = 'none';
+	  document.getElementById('tab-bar').classList.remove('search-mode');
+	  document.getElementById('search-hint').classList.remove('visible');
+	  document.getElementById('tag-panel').style.display = '';
+	  curSearch = '';
+	  if (at.indexOf(t) < 0) at.push(t);
+	  renderTags(ftm); showTagFilter();
+	  load('', 1);
+	} else {
+	  togT(t);
+	}
+	window.scrollTo({top: 0, behavior: 'smooth'});
+  }
+  function showTagFilter() {
+	var fi = document.getElementById('tfi');
+	if (at.length) { fi.style.display = 'flex'; document.getElementById('tlbl').textContent = at.join(', '); }
+	else fi.style.display = 'none';
+  }
+  document.getElementById('con').addEventListener('click', function(e) {
+	var el = e.target.closest ? e.target.closest('.tag.clk') : null;
+	if (!el) return;
+	e.stopPropagation();
+	filterByTag(el.getAttribute('data-tag'));
+  });
+
   function clrT() {
 	at = []; renderTags(ftm);
 	document.getElementById('tfi').style.display = 'none';
@@ -918,6 +959,15 @@ const PAGE_TEXT_MAX = 30000;
 	pager.innerHTML = html;
   }
   
+  // Shops often repeat the title as the description: hide it when it adds
+  // nothing (same text, contained in the title, or title + a short suffix).
+  function normText(x) { return (x || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); }
+  function sameText(title, desc) {
+	var a = normText(title), b = normText(desc);
+	if (!a || !b) return false;
+	return a === b || a.indexOf(b) >= 0 || (b.indexOf(a) === 0 && b.length - a.length <= 20);
+  }
+
   function dom(url) { try { return new URL(url).hostname; } catch(e) { return url; } }
   
   function fmtDate(s) {
@@ -927,7 +977,11 @@ const PAGE_TEXT_MAX = 30000;
   function mkTags(tags) {
 	var a = tags ? tags.split(',').filter(function(t) { return t.trim(); }) : [];
 	var h = '';
-	a.forEach(function(t) { var c = tagColor(t.trim()); h += '<span class="tag" style="background:' + c[0] + ';color:' + c[1] + '">' + esc(t.trim()) + '</span>'; });
+	a.forEach(function(t) {
+	  t = t.trim();
+	  var c = tagColor(t), on = at.indexOf(t) >= 0 && tagPanelTab() && !curSearch.trim();
+	  h += '<span class="tag clk' + (on ? ' on' : '') + '" data-tag="' + esc(t) + '" title="' + (on ? 'Remove filter' : 'Show links tagged ' + esc(t)) + '" style="background:' + c[0] + ';color:' + c[1] + '">' + esc(t) + '</span>';
+	});
 	return h;
   }
   // Same tag, same colour, everywhere: a stable hash picks a soft
@@ -954,6 +1008,14 @@ const PAGE_TEXT_MAX = 30000;
 	}).catch(function() {});
   }
   
+  function mkImgLink(l, grid) {
+	var a = document.createElement('a');
+	a.href = l.url; a.target = '_blank'; a.rel = 'noopener';
+	a.className = grid ? 'cimglink' : 'limglink';
+	a.tabIndex = -1;
+	a.appendChild(mkImg(l.thumbnail, grid));
+	return a;
+  }
   function mkImg(thumb, grid) {
 	if (thumb) {
 	  var img = document.createElement('img');
@@ -985,6 +1047,7 @@ const PAGE_TEXT_MAX = 30000;
 	  { title: 'Edit', icon: '&#9998;', fn: function() { openEdit(l.id); } },
 	  { title: l.read ? 'Unread' : 'Read', icon: '&#10003;', fn: function() { togRead(l.id, l.read ? 0 : 1); } },
 	  { title: l.pinned_at ? 'Unpin' : 'Pin', icon: '&#128204;', fn: function() { togPin(l.id, l.pinned_at ? 0 : 1); } },
+	  { title: (l.notes && l.notes.trim()) ? 'Edit notes' : 'Add notes', icon: '&#128221;', fn: function() { openNotes(l.id); } },
 	];
 	var isArchived = !!l.archived_at;
 	var isPrivate = !!l.is_private;
@@ -1027,7 +1090,6 @@ const PAGE_TEXT_MAX = 30000;
 	  var isGrid = cv === 'grid';
 	  var card = document.createElement('div');
 	  card.className = (isGrid ? 'card' : 'li') + (!l.read ? ' unread' : '') + (selectedIds.has(l.id) ? ' selected' : '');
-	  card.onclick = function() { window.open(l.url, '_blank'); };
 	  if (!isGrid) {
 		var cbWrap = document.createElement('div');
 		cbWrap.className = 'li-cb-wrap';
@@ -1046,12 +1108,15 @@ const PAGE_TEXT_MAX = 30000;
 	  }
 	  card.appendChild(mkActions(l));
 	  if (l.read && isGrid) { var rb = document.createElement('div'); rb.className = 'rbadge'; rb.textContent = 'Read'; card.appendChild(rb); }
-	  card.appendChild(mkImg(l.thumbnail, isGrid));
+	  card.appendChild(mkImgLink(l, isGrid));
 	  var body = document.createElement('div');
 	  body.className = isGrid ? 'cbody' : 'lcon';
 	  var title = document.createElement('div');
 	  title.className = isGrid ? 'ctitle' : 'ltitle';
-	  title.textContent = l.title || l.url;
+	  var tl = document.createElement('a'); tl.className = 'tlink';
+	  tl.href = l.url; tl.target = '_blank'; tl.rel = 'noopener';
+	  tl.textContent = l.title || l.url;
+	  title.appendChild(tl);
 	  if (curSearch && curSearch.trim()) {
 		if (l.archived_at) {
 		  var sb = document.createElement('span'); sb.className = 'src-badge-archive'; sb.textContent = '📦 Archive'; title.appendChild(sb);
@@ -1060,7 +1125,7 @@ const PAGE_TEXT_MAX = 30000;
 		}
 	  }
 	  body.appendChild(title);
-	  if (l.description) {
+	  if (l.description && !sameText(l.title, l.description)) {
 		var desc = document.createElement('div'); desc.className = isGrid ? 'cdesc' : 'ldesc';
 		desc.textContent = l.description.length > 200 ? l.description.slice(0, 200) + '…' : l.description;
 		desc.title = l.description;
@@ -1081,11 +1146,11 @@ const PAGE_TEXT_MAX = 30000;
 		}
 		body.appendChild(sn);
 	  }
-	  body.appendChild(mkNotes(l.notes, l.id));
+	  if (l.notes && l.notes.trim()) body.appendChild(mkNotes(l.notes, l.id));
 	  var tgh = mkTags(l.tags);
 	  var dateStr = fmtDate(l.created_at);
 	  if (isGrid) {
-		var u = document.createElement('div'); u.className = 'curl'; u.textContent = dom(l.url); body.appendChild(u);
+		var u = document.createElement('a'); u.className = 'curl'; u.href = l.url; u.target = '_blank'; u.rel = 'noopener'; u.title = l.url; u.textContent = dom(l.url); body.appendChild(u);
 		var td = document.createElement('div'); td.className = 'ctags';
 		if (tgh) td.innerHTML = tgh;
 		if (l.is_private) { var pb = document.createElement('span'); pb.className = 'priv-badge'; pb.textContent = '\uD83D\uDD12 Locked'; td.appendChild(pb); }
@@ -1093,8 +1158,8 @@ const PAGE_TEXT_MAX = 30000;
 		var dt = document.createElement('div'); dt.className = 'cdate'; dt.textContent = dateStr; body.appendChild(dt);
 	  } else {
 		var meta = document.createElement('div'); meta.className = 'lmeta';
-		var u2 = document.createElement('span'); u2.className = 'lurl'; u2.textContent = dom(l.url); meta.appendChild(u2);
-		var td2 = document.createElement('div');
+		var u2 = document.createElement('a'); u2.className = 'lurl'; u2.href = l.url; u2.target = '_blank'; u2.rel = 'noopener'; u2.title = l.url; u2.textContent = dom(l.url); meta.appendChild(u2);
+		var td2 = document.createElement('div'); td2.className = 'ltags';
 		if (tgh) td2.innerHTML = tgh;
 		if (l.is_private) { var pb2 = document.createElement('span'); pb2.className = 'priv-badge'; pb2.textContent = '\uD83D\uDD12 Locked'; td2.appendChild(pb2); }
 		if (tgh || l.is_private) meta.appendChild(td2);

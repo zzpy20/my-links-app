@@ -26,7 +26,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 - Tag links manually (comma-separated)
 - Auto-tagging rules by domain or keyword
 - Tag cloud for filtering (on the All and Archive tabs)
-- **Coloured tags** — each tag shows in its own soft colour on cards and list rows, always the same colour for the same tag, so tags are easy to spot. Pick a colour yourself in Tag Manager (or leave it on *Auto*)
+- **Coloured tags** — each tag shows in its own soft colour on cards and list rows, always the same colour for the same tag, so tags are easy to spot. Click a tag on a card to filter by it. Pick a colour yourself in Tag Manager (or leave it on *Auto*)
 - **Collections view** — every tag is also a collection (a link can be in several). Browse them with link count and last-updated date, edit a display name/description, open all links at once. Archived links are hidden behind a *Show archived* toggle and badged
 
 ### Import, Export & Safari

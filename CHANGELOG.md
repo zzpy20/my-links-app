@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-11-29 — Cards: real links, clickable tags, less clutter
+
+### Improvements
+- Only the title, the web address and the thumbnail open a link, and they are real links (right-click → Copy link, Cmd-click, middle-click work). The rest of the card no longer opens anything by accident
+- Clicking a tag on a card filters by it (click again to remove); from search or the Locked tab it goes to All filtered by that tag. Tags show a hover outline, and an active filter tag is outlined
+- The description is hidden when it just repeats the title (same text, part of the title, or the title plus a short suffix like "| Bunnings")
+- The notes box only shows when a link has notes; a 📝 action button adds or edits them
+- Fixed: tags in list view touched each other (no gap)
+
+---
 ## 2026-11-29 — Tag colour picker
 
 ### New Features
