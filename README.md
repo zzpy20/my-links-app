@@ -18,7 +18,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 - Save links with auto-fetched title, description, and thumbnail
 - YouTube support via oEmbed (title, channel, thumbnail)
 - Grid and list view toggle
-- Full-text search across title, description, URL, and notes
+- **Search inside saved pages** — the readable text of each page is stored when it's saved, so search covers title, description, URL, notes *and* page content. Title/notes matches come first; matches found only in the page show a highlighted snippet
 - Inline notes editing
 - Pagination
 
@@ -28,9 +28,10 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 - Tag cloud for filtering
 - **Collections view** — browse all tags as folders with link count and last-updated date, edit collection name/description, open all links at once
 
-### Safari Integration
+### Import, Export & Safari
+- **Bookmarks file import** — standard `bookmarks.html` from Safari, Chrome, Edge, Firefox, Linkwarden, Raindrop or Pinboard. Folders and `TAGS` become tags, original save dates are kept, already-saved links are skipped, and every link in a batch gets a tag like `imported-2026-11-29-1014, chrome` so a whole import can be found or removed later
+- **Bookmarks file export** — download everything as a `bookmarks.html` any browser or bookmark manager can import (tags kept, archived links in an Archive folder, locked links only while unlocked)
 - **Paste URLs importer** — copy tabs from Safari's address bar and paste them in bulk
-- **Bookmarks file import/export** — standard Netscape `bookmarks.html` from any browser, Linkwarden, Raindrop or Pinboard; folders and `TAGS` become tags, original dates kept, duplicates skipped. Export at `/export/bookmarks.html`
 - **Apple Shortcut** — one-tap shortcut saves all open Safari tabs as a tagged session (uses AppleScript + shell script via `save-safari-session.sh`)
 
 ### Management
@@ -38,7 +39,6 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 - Soft-delete with trash/restore
 - Mark links as private (hidden from public view)
 - Bulk select, delete, archive, tag, export
-- **Page text search** — the readable text of each saved page is stored and searched, with a highlighted snippet for matches found inside the page
 - Re-fetch metadata on demand
 
 ### Public View
@@ -54,7 +54,8 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 | Runtime | [Cloudflare Workers](https://workers.cloudflare.com/) (TypeScript) |
 | Database | [Cloudflare D1](https://developers.cloudflare.com/d1/) (SQLite) |
 | Public view | Cloudflare Workers (JavaScript) |
-| Auth | Bearer token (`API_TOKEN` secret) + Cloudflare Access cookie |
+| Auth | Password login (`LOGIN_PASSWORD`, session cookie) + Bearer token (`API_TOKEN`) for scripts; locked folder/collections use `LOCK_PASSWORD` |
+| Page text | [HTMLRewriter](https://developers.cloudflare.com/workers/runtime-apis/html-rewriter/) (streaming), stored in D1, indexed by a [Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) every 10 min |
 | UI | Vanilla JS, Apple HIG-inspired CSS, no frameworks |
 | Safari automation | AppleScript + zsh + macOS Shortcuts |
 
@@ -67,7 +68,9 @@ my-links-app/
 ├── worker/                  # Private admin interface (TypeScript)
 │   ├── src/index.ts         # All routes + HTML rendered server-side
 │   ├── src/about.html       # About page at /_about/ (no sign-in): what it is, how it runs, what to do when it isn't
-│   └── wrangler.jsonc
+│   ├── migrations/          # SQL applied by hand with `wrangler d1 execute`
+│   ├── test/                # Vitest tests (run in the Workers runtime)
+│   └── wrangler.jsonc       # D1 binding, custom domain, cron trigger
 ├── public-worker/           # Public read-only view (JavaScript)
 │   ├── src/index.js
 │   └── wrangler.jsonc
@@ -95,9 +98,14 @@ Copy the `database_id` from the output and update it in both `worker/wrangler.js
 ```bash
 cd worker
 npm install
-npx wrangler secret put API_TOKEN   # set a strong random token
+npx wrangler secret put LOGIN_PASSWORD   # password for the web login
+npx wrangler secret put LOCK_PASSWORD    # second password for the Locked folder / locked collections
+npx wrangler secret put API_TOKEN        # strong random token for scripts and shortcuts
+npx wrangler d1 execute links-db --remote --file=migrations/page_text.sql   # page-text table for search
 npx wrangler deploy
 ```
+
+Run the tests with `npx vitest run`.
 
 ### 3. Deploy the public worker (optional)
 
@@ -108,6 +116,14 @@ npx wrangler deploy
 ```
 
 Set `PUBLIC_ENABLED` to `"true"` in `public-worker/wrangler.jsonc` to enable the public view.
+
+### Free plan notes
+
+Everything runs on Cloudflare's free tier, with two limits that shaped the design:
+
+- **10 ms CPU per request.** Page text is read by streaming the page and stopping after 800 KB, and it's fetched *after* a save has been answered, so a heavy page can never make a save fail; at worst it gets no text.
+- **5 million D1 rows read per day, shared by every database on the account.** Search runs as a single query, page text is only searched for terms of 3+ characters, and the background indexer reads its queue through an index, so an idle run reads almost nothing. Check usage with `npx wrangler d1 info links-db`.
+- Page text uses a plain table rather than SQLite FTS5 because `wrangler d1 export` (the backup) can't export databases with virtual tables.
 
 ### 4. Safari Shortcut (optional)
 
@@ -127,5 +143,6 @@ This project was built from scratch using [Claude Code](https://claude.ai/code) 
 - Debugging TypeScript template literal escaping issues together
 - Working through macOS Shortcuts + AppleScript quirks step by step
 - Adding features like bulk operations, collections, and the Safari importer incrementally
+- Comparing against [Linkwarden](https://github.com/linkwarden/linkwarden), then adding bookmarks import/export and page-text search — sized to stay within Cloudflare's free tier
 
 The entire git history reflects the real development conversation — no code was written outside of Claude.
