@@ -30,6 +30,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 
 ### Safari Integration
 - **Paste URLs importer** — copy tabs from Safari's address bar and paste them in bulk
+- **Bookmarks file import/export** — standard Netscape `bookmarks.html` from any browser, Linkwarden, Raindrop or Pinboard; folders and `TAGS` become tags, original dates kept, duplicates skipped. Export at `/export/bookmarks.html`
 - **Apple Shortcut** — one-tap shortcut saves all open Safari tabs as a tagged session (uses AppleScript + shell script via `save-safari-session.sh`)
 
 ### Management

@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-11-29 — Bookmarks file import & export
+
+### New Features
+
+**Bookmarks .html export** (`GET /export/bookmarks.html`)
+- Standard Netscape bookmark file that Chrome, Safari, Firefox, Edge, Linkwarden, Raindrop and Pinboard can all import
+- Tags kept in the `TAGS` attribute, save date in `ADD_DATE`, description in `<DD>`
+- Archived links go in an `Archive` sub-folder. Locked links are included (in a `Locked` sub-folder) only while the Locked folder is unlocked. Trash is never exported
+- Download button on `/import`; header tooltip now reads "Import / Export Bookmarks"
+
+**Bookmarks .html import, rewritten**
+- Folder detection walks the real `<DL>` nesting, so every folder in the path can become a tag (the old code found at most one, unreliably). Browser root containers (Bookmarks bar, Other bookmarks, Favourites, My Links, etc.) are skipped
+- Reads `TAGS` (Firefox, Linkwarden, Raindrop, Pinboard, our own export), `ADD_DATE` and `<DD>` descriptions
+- Options: skip links already saved, keep original save dates, import file tags
+- Duplicate URLs in the file are merged; `javascript:`/`place:`/other non-web links ignored
+- Saves through `/links/batch` in chunks of 90 instead of one metadata-fetching `POST /links` per link, so large files import in seconds. A follow-up button fetches thumbnails for just the imported links
+- Log lines use `textContent` (previously bookmark titles were inserted with `innerHTML`)
+
+**`POST /links/batch` extensions (backward compatible)**
+- Optional per-item `description` and `created_at` (unix seconds; ms/µs tolerated; implausible dates ignored)
+- Optional `skip_existing: true` dedupes against non-trashed links, looked up 90 URLs per query to stay under D1's 100-parameter limit
+- Response now also returns `skipped` and the new row `ids`
+
+---
 ## 2026-09-13 — Locked folder, tag/search leak fixes, wrangler.jsonc route fix
 
 ### New Features

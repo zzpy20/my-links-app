@@ -126,6 +126,54 @@ interface Env {
     return tags.split(',').map((t: string) => t.trim().toLowerCase()).filter(Boolean).join(', ');
   }
 
+  // Netscape ADD_DATE is unix seconds, but some tools write ms or µs. Returns
+  // SQLite's `datetime('now')` format (UTC), or null if missing/implausible.
+  function bookmarkDateToSql(v: unknown): string | null {
+    let n = typeof v === 'string' ? parseInt(v, 10) : typeof v === 'number' ? v : NaN;
+    if (!Number.isFinite(n) || n <= 0) return null;
+    if (n > 1e14) n = n / 1e6; else if (n > 1e11) n = n / 1e3;
+    const ms = Math.floor(n) * 1000;
+    if (ms < Date.UTC(1990, 0, 1) || ms > Date.now() + 86400000) return null;
+    return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+  }
+
+  function sqlDateToUnix(s: string | null | undefined): number {
+    if (!s) return 0;
+    const t = Date.parse(s.endsWith('Z') ? s : s.replace(' ', 'T') + 'Z');
+    return Number.isFinite(t) ? Math.floor(t / 1000) : 0;
+  }
+
+  // Netscape bookmark file -- the format every browser (and Linkwarden,
+  // Raindrop, Pinboard) imports. Tags go in the TAGS attribute (browsers
+  // ignore it, bookmark managers read it); archived/locked links get their
+  // own sub-folders so they stay distinguishable after a round trip.
+  function buildBookmarksFile(rows: any[]): string {
+    const line = (l: any) => {
+      const tags = l.tags ? normalizeTags(l.tags).split(', ').join(',') : '';
+      let s = `<DT><A HREF="${escapeHtml(l.url || '')}" ADD_DATE="${sqlDateToUnix(l.created_at)}"`;
+      if (tags) s += ` TAGS="${escapeHtml(tags)}"`;
+      s += `>${escapeHtml(l.title || l.url || '')}</A>\n`;
+      const desc = String(l.description || '').replace(/\s+/g, ' ').trim();
+      if (desc) s += `<DD>${escapeHtml(desc)}\n`;
+      return s;
+    };
+    const folder = (name: string, list: any[], indent: string) =>
+      `${indent}<DT><H3>${escapeHtml(name)}</H3>\n${indent}<DL><p>\n` +
+      list.map((l) => indent + '    ' + line(l)).join('') +
+      `${indent}</DL><p>\n`;
+    const active = rows.filter((l) => !l.archived_at && !l.is_private);
+    const archived = rows.filter((l) => l.archived_at && !l.is_private);
+    const locked = rows.filter((l) => l.is_private);
+    let inner = active.map((l) => '        ' + line(l)).join('');
+    if (archived.length) inner += folder('Archive', archived, '        ');
+    if (locked.length) inner += folder('Locked', locked, '        ');
+    return '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n' +
+      '<!-- This is an automatically generated file. It will be read and overwritten. DO NOT EDIT! -->\n' +
+      '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n' +
+      '<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n' +
+      `    <DT><H3>My Links</H3>\n    <DL><p>\n${inner}    </DL><p>\n</DL><p>\n`;
+  }
+
   async function applyRules(url: string, existingTags: string, env: Env, title: string = '', caption: string = ''): Promise<string> {
 	try {
 	  const { results } = await env.links_db.prepare('SELECT * FROM tag_rules WHERE enabled = 1').all();
@@ -424,7 +472,7 @@ interface Env {
 	<button class="trash-btn" onclick="openTrash()" data-tip="Trash"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/></svg><span id="trash-badge" class="trash-badge" style="display:none"></span></button>
 	<button class="trash-btn" onclick="openRules()" data-tip="Auto-tag Rules"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg></button>
 	<button class="trash-btn" onclick="openTagPanel()" data-tip="Tag Manager"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="M9.568 3H5.25A2.25 2.25 0 0 0 3 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 0 0 5.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 0 0 9.568 3Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M6 6h.008v.008H6V6Z"/></svg></button>
-	<button class="trash-btn" onclick="location.href='/import'" data-tip="Import Bookmarks" style="color:#0071e3;border-color:#0071e3;"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"/></svg></button>
+	<button class="trash-btn" onclick="location.href='/import'" data-tip="Import / Export Bookmarks" style="color:#0071e3;border-color:#0071e3;"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"/></svg></button>
 	<button class="trash-btn" onclick="location.href='/collections'" data-tip="Collections" style="color:#5856d6;border-color:#5856d6;"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/></svg></button>
 	<button class="trash-btn" onclick="doLogout()" data-tip="Lock / Log out" style="color:#ff3b30;border-color:#ff3b30;"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" width="19" height="19"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"/></svg></button>
   </header>
@@ -2194,6 +2242,24 @@ button:hover { background: #0077ed; }
 	});
   }
 
+  if (request.method === 'GET' && path === '/export/bookmarks.html') {
+	// Locked links only leave the app when the Locked folder is unlocked;
+	// trashed links never do.
+	const unlocked = isUnlocked(request);
+	const { results } = await env.links_db
+	  .prepare('SELECT url, title, description, tags, archived_at, is_private, created_at FROM links WHERE deleted_at IS NULL' + (unlocked ? '' : ' AND is_private = 0') + ' ORDER BY created_at DESC')
+	  .all();
+	const filename = 'my-links-bookmarks-' + new Date().toISOString().slice(0, 10) + '.html';
+	return new Response(buildBookmarksFile(results as any[]), {
+	  headers: {
+		'Content-Type': 'text/html; charset=utf-8',
+		'Content-Disposition': `attachment; filename="${filename}"`,
+		'Cache-Control': 'no-store',
+		'X-Locked-Included': unlocked ? '1' : '0',
+	  },
+	});
+  }
+
   if (request.method === 'GET' && path === '/import') {
 	const importHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -2231,12 +2297,16 @@ label { font-size: 13px; color: #6e6e73; display: block; margin-bottom: 6px; mar
 .done { color: #34c759; font-weight: 600; font-size: 14px; }
 .skip { color: #ff9500; }
 a.back { display: inline-block; margin-top: 16px; font-size: 14px; color: #0071e3; text-decoration: none; }
+a.mini { color: #0071e3; text-decoration: none; font-weight: 400; }
+label.opt { display: flex; align-items: center; gap: 8px; font-weight: 400; color: #1d1d1f; margin-top: 10px; cursor: pointer; }
+label.opt input { accent-color: #0071e3; width: 15px; height: 15px; }
+.tag-row { max-height: 220px; overflow-y: auto; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>&#128228; Import Bookmarks</h1>
-  <p class="sub">Supports Safari, Chrome, Firefox bookmark exports (.html)</p>
+  <p class="sub">Bookmarks .html files from Safari, Chrome, Firefox, Edge, Linkwarden, Raindrop, Pinboard, or a My Links export</p>
   <div class="card">
 	<div class="drop" id="drop" onclick="document.getElementById('fi').click()">
 	  <div class="icon">&#128230;</div>
@@ -2245,14 +2315,25 @@ a.back { display: inline-block; margin-top: 16px; font-size: 14px; color: #0071e
 	</div>
 	<div class="preview" id="preview" style="display:none">
 	  <div class="prev-info" id="prev-info"></div>
-	  <label>Import as tags (select folders to use as tags):</label>
-	  <div class="tag-row" id="tag-row"></div>
+	  <div id="folder-block">
+		<label>Turn these folders into tags: <a href="#" class="mini" onclick="setAllFolders(true);return false;">all</a> &middot; <a href="#" class="mini" onclick="setAllFolders(false);return false;">none</a></label>
+		<div class="tag-row" id="tag-row"></div>
+	  </div>
+	  <label class="opt"><input type="checkbox" id="opt-skip" checked> Skip links that are already saved</label>
+	  <label class="opt"><input type="checkbox" id="opt-dates" checked> Keep original save dates (older bookmarks sort further down)</label>
+	  <label class="opt" id="opt-tags-row"><input type="checkbox" id="opt-tags" checked> <span id="opt-tags-label">Import tags from the file</span></label>
 	  <button class="go" id="go-btn" onclick="startImport()">Import Links</button>
 	</div>
 	<div class="prog" id="prog" style="display:none">
 	  <div class="pbar-wrap"><div class="pbar" id="pbar"></div></div>
 	  <div class="plog" id="plog"></div>
+	  <button class="go" id="thumb-btn" style="display:none" onclick="fetchThumbs()"></button>
 	</div>
+  </div>
+  <div class="card">
+	<h2 style="font-size:16px;font-weight:700;margin-bottom:6px;color:#1d1d1f">&#128229; Export bookmarks file</h2>
+	<p style="font-size:13px;color:#6e6e73;margin-bottom:14px;line-height:1.5">Standard bookmarks .html that any browser or bookmark manager can import. Tags are kept, and archived links go in an Archive folder. Locked links are only included while the Locked folder is unlocked. Trash is never exported.</p>
+	<a class="go" href="/export/bookmarks.html" download style="display:block;text-align:center;text-decoration:none;margin-top:0">Download bookmarks.html</a>
   </div>
   <div class="card" style="margin-top:0">
     <h2 style="font-size:16px;font-weight:700;margin-bottom:6px;color:#1d1d1f">&#128203; Paste URLs</h2>
@@ -2279,82 +2360,185 @@ function loadFile(file) {
   reader.readAsText(file);
 }
 
-function parseBookmarks(html) {
-  var parser = new DOMParser();
-  var doc = parser.parseFromString(html, 'text/html');
-  var links = doc.querySelectorAll('a[href]');
-  parsed = [];
-  var folders = {};
-  links.forEach(function(a) {
-    var url = a.getAttribute('href');
-    if (!url || url.startsWith('javascript:') || url.startsWith('place:')) return;
-    var title = a.textContent.trim() || url;
-    // Walk up to find parent folder H3
-    var tag = '';
-    var node = a.parentElement;
-    while (node) {
-      var prev = node.previousElementSibling;
-      if (prev && (prev.tagName === 'H3' || prev.tagName === 'DT')) {
-        var h = prev.tagName === 'H3' ? prev : prev.querySelector('h3,H3');
-        if (h) { tag = h.textContent.trim(); break; }
-      }
-      node = node.parentElement;
-    }
-    parsed.push({ url: url, title: title, tag: tag });
-    if (tag) folders[tag] = (folders[tag] || 0) + 1;
-  });
+// Top-level containers browsers wrap everything in -- not real folders.
+var ROOT_RE = /^(bookmarks|bookmarks bar|bookmarks toolbar|bookmarks menu|other bookmarks|mobile bookmarks|favorites|favourites|favorites bar|favourites bar|menu|toolbar|unsorted bookmarks|my links)$/i;
+var importedIds = [];
 
-  document.getElementById('prev-info').textContent = parsed.length + ' links found across ' + Object.keys(folders).length + ' folders';
+function cleanName(s) { return String(s || '').replace(/,/g, ' ').replace(/\\s+/g, ' ').trim(); }
+
+function isRootFolder(h) {
+  return h.hasAttribute('personal_toolbar_folder') || h.hasAttribute('unfiled_bookmarks_folder') || ROOT_RE.test(cleanName(h.textContent));
+}
+
+function folderPath(a) {
+  var hs = [];
+  for (var node = a.parentElement; node; node = node.parentElement) {
+    if (node.tagName === 'DL') {
+      var h = node.previousElementSibling;
+      if (h && h.tagName === 'H3') hs.unshift(h);
+    }
+  }
+  while (hs.length && isRootFolder(hs[0])) hs.shift();
+  return hs.map(function(h){ return cleanName(h.textContent); }).filter(Boolean);
+}
+
+function parseBookmarks(html) {
+  var doc = new DOMParser().parseFromString(html, 'text/html');
+  var byUrl = {};
+  parsed = [];
+  var folders = {}, nonWeb = 0, dupes = 0, withTags = 0;
+  doc.querySelectorAll('a[href]').forEach(function(a) {
+    var url = (a.getAttribute('href') || '').trim();
+    if (!/^https?:/i.test(url)) { nonWeb++; return; }
+    var path = folderPath(a);
+    var fileTags = (a.getAttribute('tags') || '').split(',').map(cleanName).filter(Boolean);
+    if (fileTags.length) withTags++;
+    var dt = a.closest('dt');
+    var dd = dt && dt.nextElementSibling;
+    var desc = (dd && dd.tagName === 'DD') ? dd.textContent.trim().slice(0, 2000) : '';
+    var item = byUrl[url];
+    if (item) {
+      dupes++;
+      path.forEach(function(f){ if (item.folders.indexOf(f) < 0) item.folders.push(f); });
+      fileTags.forEach(function(t){ if (item.fileTags.indexOf(t) < 0) item.fileTags.push(t); });
+      return;
+    }
+    item = { url: url, title: a.textContent.trim() || url, folders: path, fileTags: fileTags,
+             addDate: parseInt(a.getAttribute('add_date') || '0', 10) || 0, desc: desc };
+    byUrl[url] = item;
+    parsed.push(item);
+  });
+  parsed.forEach(function(it){ it.folders.forEach(function(f){ folders[f] = (folders[f] || 0) + 1; }); });
+
+  var names = Object.keys(folders).sort(function(x, y){ return x.toLowerCase() < y.toLowerCase() ? -1 : 1; });
+  var info = parsed.length + ' links found in ' + names.length + ' folder' + (names.length === 1 ? '' : 's');
+  var extra = [];
+  if (dupes) extra.push(dupes + ' duplicate' + (dupes === 1 ? '' : 's') + ' merged');
+  if (nonWeb) extra.push(nonWeb + ' non-web link' + (nonWeb === 1 ? '' : 's') + ' ignored');
+  if (extra.length) info += ' (' + extra.join(', ') + ')';
+  document.getElementById('prev-info').textContent = info;
+
   var tr = document.getElementById('tag-row');
   tr.innerHTML = '';
-  Object.keys(folders).sort().forEach(function(f) {
+  names.forEach(function(f) {
     var lbl = document.createElement('label');
     lbl.className = 'tf checked';
     var cb = document.createElement('input');
     cb.type = 'checkbox'; cb.checked = true; cb.value = f;
     cb.onchange = function(){ lbl.className = 'tf' + (cb.checked ? ' checked' : ''); };
     lbl.appendChild(cb);
-    lbl.appendChild(document.createTextNode(' ' + f + ' (' + folders[f] + ')'));
+    lbl.appendChild(document.createTextNode(' ' + f.toLowerCase() + ' (' + folders[f] + ')'));
     tr.appendChild(lbl);
   });
-
+  document.getElementById('folder-block').style.display = names.length ? '' : 'none';
+  document.getElementById('opt-tags-row').style.display = withTags ? '' : 'none';
+  document.getElementById('opt-tags-label').textContent = 'Import tags from the file (' + withTags + ' link' + (withTags === 1 ? '' : 's') + ' have them)';
+  document.getElementById('go-btn').disabled = !parsed.length;
+  document.getElementById('go-btn').textContent = 'Import ' + parsed.length + ' Links';
+  document.getElementById('prog').style.display = 'none';
   document.getElementById('preview').style.display = '';
 }
 
+function setAllFolders(on) {
+  document.querySelectorAll('#tag-row input[type=checkbox]').forEach(function(cb){ cb.checked = on; cb.onchange(); });
+}
+
+function logLine(text, cls) {
+  var log = document.getElementById('plog');
+  var d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = text;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+
 function startImport() {
-  var selectedFolders = {};
-  document.querySelectorAll('#tag-row input[type=checkbox]:checked').forEach(function(cb){ selectedFolders[cb.value] = true; });
+  var selected = {};
+  document.querySelectorAll('#tag-row input[type=checkbox]:checked').forEach(function(cb){ selected[cb.value] = true; });
+  var skipExisting = document.getElementById('opt-skip').checked;
+  var keepDates = document.getElementById('opt-dates').checked;
+  var useFileTags = document.getElementById('opt-tags').checked;
+  var payload = parsed.map(function(it) {
+    var tags = it.folders.filter(function(f){ return selected[f]; });
+    if (useFileTags) tags = tags.concat(it.fileTags);
+    var o = { url: it.url, title: it.title, tags: tags.join(', ') };
+    if (it.desc) o.description = it.desc;
+    if (keepDates && it.addDate) o.created_at = it.addDate;
+    return o;
+  });
+
   document.getElementById('go-btn').disabled = true;
   document.getElementById('prog').style.display = '';
-  var log = document.getElementById('plog');
+  document.getElementById('plog').innerHTML = '';
+  document.getElementById('thumb-btn').style.display = 'none';
   var pbar = document.getElementById('pbar');
-  var total = parsed.length, done = 0, skipped = 0;
+  pbar.style.width = '0%';
+  var total = payload.length, sent = 0, saved = 0, skipped = 0, failed = 0;
+  importedIds = [];
 
-  function next(i) {
-    if (i >= parsed.length) {
+  function next() {
+    if (sent >= total) {
       pbar.style.width = '100%';
-      log.innerHTML += '<div class="done">&#10003; Done! Imported ' + (done) + ' links, skipped ' + skipped + '.</div>';
+      var msg = 'Done: imported ' + saved + ' link' + (saved === 1 ? '' : 's');
+      if (skipped) msg += ', skipped ' + skipped + ' already saved';
+      if (failed) msg += ', ' + failed + ' failed';
+      logLine(msg + '.', failed ? 'skip' : 'done');
+      if (importedIds.length) {
+        var tb = document.getElementById('thumb-btn');
+        tb.textContent = 'Fetch thumbnails for the ' + importedIds.length + ' imported links';
+        tb.disabled = false;
+        tb.style.display = '';
+      }
+      document.getElementById('go-btn').disabled = false;
       return;
     }
-    var item = parsed[i];
-    var tag = (item.tag && selectedFolders[item.tag]) ? item.tag : '';
-    fetch('/links', {
+    var chunk = payload.slice(sent, sent + 90);
+    fetch('/links/batch', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ url: item.url, title: item.title, tags: tag })
-    }).then(function(r){ return r.json(); }).then(function(){
-      done++;
-      pbar.style.width = Math.round((i+1)/total*100) + '%';
-      log.innerHTML += '<div>&#10003; ' + (item.title.length > 60 ? item.title.slice(0,60)+'...' : item.title) + '</div>';
-      log.scrollTop = log.scrollHeight;
-      setTimeout(function(){ next(i+1); }, 80);
-    }).catch(function(){
-      skipped++;
-      log.innerHTML += '<div class="skip">&#9888; Skipped: ' + item.url.slice(0,60) + '</div>';
-      setTimeout(function(){ next(i+1); }, 80);
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ links: chunk, skip_existing: skipExisting })
+    }).then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function(d) {
+      saved += d.saved || 0;
+      skipped += d.skipped || 0;
+      if (d.ids) importedIds = importedIds.concat(d.ids);
+      logLine('Saved ' + (d.saved || 0) + ' of ' + chunk.length + (d.skipped ? ' (' + d.skipped + ' already saved)' : ''));
+    }).catch(function(e) {
+      failed += chunk.length;
+      logLine('Failed to save ' + chunk.length + ' links: ' + e.message + '. Are you logged in?', 'skip');
+    }).then(function() {
+      sent += chunk.length;
+      pbar.style.width = Math.round(sent / total * 100) + '%';
+      next();
     });
   }
-  next(0);
+  next();
+}
+
+function fetchThumbs() {
+  var ids = importedIds.slice();
+  var total = ids.length, done = 0, updated = 0;
+  var tb = document.getElementById('thumb-btn');
+  var pbar = document.getElementById('pbar');
+  tb.disabled = true;
+  pbar.style.width = '0%';
+  function next() {
+    if (!ids.length) {
+      pbar.style.width = '100%';
+      tb.textContent = 'Thumbnails: found ' + updated + ' of ' + total;
+      logLine('Thumbnails fetched: ' + updated + ' of ' + total + '.', 'done');
+      return;
+    }
+    var chunk = ids.splice(0, 10);
+    tb.textContent = 'Fetching thumbnails... ' + done + ' / ' + total;
+    fetch('/links/batch-refetch-thumbnails', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: chunk })
+    }).then(function(r){ return r.json(); }).then(function(d){ updated += d.updated || 0; })
+      .catch(function(){})
+      .then(function(){ done += chunk.length; pbar.style.width = Math.round(done / total * 100) + '%'; next(); });
+  }
+  next();
 }
 
 function savePasted() {
@@ -2504,24 +2688,55 @@ function savePasted() {
 	  }
 
 	  if (request.method === 'POST' && path === '/links/batch') {
-		const body = await request.json() as { links: Array<{ url: string; title?: string; tags?: string }> };
+		// Optional fields used by the bookmarks-file importer:
+		//   item.created_at  -- unix seconds (Netscape ADD_DATE), keeps the original save date
+		//   item.description -- Netscape <DD> text
+		//   body.skip_existing -- skip URLs already saved (not counting trashed ones)
+		// Older callers (Safari session script, Paste URLs box) send none of these and
+		// behave exactly as before.
+		const body = await request.json() as { skip_existing?: boolean; links: Array<{ url: string; title?: string; tags?: string; description?: string; created_at?: number }> };
 		if (!Array.isArray(body.links) || body.links.length === 0) {
 		  return new Response(JSON.stringify({ error: 'links array required' }), { status: 400, headers: corsHeaders });
 		}
-		const statements = body.links
-		  .filter((item) => item.url && item.url.trim())
-		  .map((item) => {
-			const cleanUrl = decodeEntities(item.url.trim());
-			const title = item.title ? decodeEntities(item.title) : cleanUrl;
-			const tags = normalizeTags(item.tags || '');
-			return env.links_db.prepare('INSERT INTO links (url, title, tags) VALUES (?, ?, ?)')
-			  .bind(cleanUrl, title, tags);
+		const items = body.links
+		  .filter((item) => item && typeof item.url === 'string' && item.url.trim())
+		  .map((item) => ({ ...item, url: decodeEntities(item.url.trim()) }));
+		let skipped = 0;
+		let toInsert = items;
+		if (body.skip_existing && items.length) {
+		  // D1 allows at most 100 bound parameters per query, so look up in slices.
+		  const existing = new Set<string>();
+		  const urls = [...new Set(items.map((i) => i.url))];
+		  for (let i = 0; i < urls.length; i += 90) {
+			const slice = urls.slice(i, i + 90);
+			const { results } = await env.links_db
+			  .prepare(`SELECT url FROM links WHERE deleted_at IS NULL AND url IN (${slice.map(() => '?').join(',')})`)
+			  .bind(...slice).all();
+			for (const r of results as any[]) existing.add(r.url);
+		  }
+		  const seen = new Set<string>();
+		  toInsert = items.filter((i) => {
+			if (existing.has(i.url) || seen.has(i.url)) return false;
+			seen.add(i.url);
+			return true;
 		  });
-		if (statements.length === 0) {
-		  return new Response(JSON.stringify({ saved: 0 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		  skipped = items.length - toInsert.length;
 		}
-		await env.links_db.batch(statements);
-		return new Response(JSON.stringify({ saved: statements.length }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		const statements = toInsert.map((item) => {
+		  const title = item.title ? decodeEntities(item.title) : item.url;
+		  const tags = normalizeTags(item.tags || '');
+		  const description = item.description ? decodeEntities(String(item.description)).slice(0, 2000) : '';
+		  const created = bookmarkDateToSql(item.created_at);
+		  return created
+			? env.links_db.prepare('INSERT INTO links (url, title, tags, description, created_at) VALUES (?, ?, ?, ?, ?)').bind(item.url, title, tags, description, created)
+			: env.links_db.prepare('INSERT INTO links (url, title, tags, description) VALUES (?, ?, ?, ?)').bind(item.url, title, tags, description);
+		});
+		if (statements.length === 0) {
+		  return new Response(JSON.stringify({ saved: 0, skipped, ids: [] }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		}
+		const res = await env.links_db.batch(statements);
+		const ids = res.map((r: any) => r.meta?.last_row_id).filter((id: any) => typeof id === 'number');
+		return new Response(JSON.stringify({ saved: statements.length, skipped, ids }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
   
 	  if (request.method === 'GET' && path === '/links') {

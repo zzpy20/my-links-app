@@ -288,4 +288,91 @@ describe("admin worker", () => {
 			{ id: 2, thumbnail: "https://existing.example/current.jpg" },
 		]);
 	});
+
+	function postBatch(body: unknown) {
+		return worker.fetch(
+			new IncomingRequest("http://example.com/links/batch", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${API_TOKEN}`, "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			}),
+			{ ...env, API_TOKEN },
+			createExecutionContext(),
+		);
+	}
+
+	it("batch import skips existing URLs, keeps ADD_DATE, description and normalised tags", async () => {
+		await env.links_db.prepare("INSERT INTO links (url, title) VALUES (?, ?)").bind("https://a.example/", "Existing").run();
+		const response = await postBatch({
+			skip_existing: true,
+			links: [
+				{ url: "https://a.example/", title: "Dupe of existing" },
+				{ url: "https://b.example/", title: "B", tags: "Dev, Reading", description: "About B", created_at: 1262304000 },
+				{ url: "https://b.example/", title: "Dupe in file" },
+				{ url: "https://c.example/", title: "C", created_at: 99 },
+			],
+		});
+		expect(response.status).toBe(200);
+		const data = (await response.json()) as { saved: number; skipped: number; ids: number[] };
+		expect(data.saved).toBe(2);
+		expect(data.skipped).toBe(2);
+		expect(data.ids).toHaveLength(2);
+		const b = (await env.links_db.prepare("SELECT * FROM links WHERE url = ?").bind("https://b.example/").first()) as any;
+		expect(b.tags).toBe("dev, reading");
+		expect(b.description).toBe("About B");
+		expect(b.created_at).toBe("2010-01-01 00:00:00");
+		const c = (await env.links_db.prepare("SELECT created_at FROM links WHERE url = ?").bind("https://c.example/").first()) as any;
+		expect(c.created_at.startsWith("19")).toBe(false); // implausible date falls back to now
+	});
+
+	it("batch import without skip_existing still inserts duplicates (legacy callers)", async () => {
+		await postBatch({ links: [{ url: "https://x.example/" }, { url: "https://x.example/" }] });
+		const row = (await env.links_db.prepare("SELECT COUNT(*) AS n FROM links").first()) as any;
+		expect(row.n).toBe(2);
+	});
+
+	it("exports a Netscape bookmarks file, hiding locked links unless unlocked", async () => {
+		await env.links_db
+			.prepare(
+				"INSERT INTO links (url, title, tags, description, archived_at, is_private, deleted_at, created_at) VALUES " +
+					"(?, ?, ?, ?, NULL, 0, NULL, '2010-01-01 00:00:00'), (?, ?, NULL, NULL, '2020-01-01', 0, NULL, '2011-01-01 00:00:00'), " +
+					"(?, ?, NULL, NULL, NULL, 1, NULL, '2012-01-01 00:00:00'), (?, ?, NULL, NULL, NULL, 0, '2020-01-01', '2013-01-01 00:00:00')",
+			)
+			.bind(
+				"https://a.example/?q=1&r=2", 'A "quoted" <title>', "dev, reading", "Desc A",
+				"https://archived.example/", "Archived",
+				"https://locked.example/", "Locked one",
+				"https://trashed.example/", "Trashed",
+			)
+			.run();
+
+		const res = await worker.fetch(authedRequest("http://example.com/export/bookmarks.html"), { ...env, API_TOKEN }, createExecutionContext());
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Content-Disposition")).toContain("attachment");
+		const html = await res.text();
+		expect(html.startsWith("<!DOCTYPE NETSCAPE-Bookmark-file-1>")).toBe(true);
+		expect(html).toContain('<A HREF="https://a.example/?q=1&amp;r=2" ADD_DATE="1262304000" TAGS="dev,reading">A &quot;quoted&quot; &lt;title&gt;</A>');
+		expect(html).toContain("<DD>Desc A");
+		expect(html).toContain("<H3>Archive</H3>");
+		expect(html).toContain("https://archived.example/");
+		expect(html).not.toContain("locked.example");
+		expect(html).not.toContain("trashed.example");
+
+		const unlocked = await worker.fetch(
+			new IncomingRequest("http://example.com/export/bookmarks.html", {
+				headers: { Authorization: `Bearer ${API_TOKEN}`, Cookie: "unlocked=true" },
+			}),
+			{ ...env, API_TOKEN },
+			createExecutionContext(),
+		);
+		const html2 = await unlocked.text();
+		expect(html2).toContain("<H3>Locked</H3>");
+		expect(html2).toContain("https://locked.example/");
+		expect(html2).not.toContain("trashed.example");
+	});
+
+	it("requires auth for the bookmarks export", async () => {
+		const res = await worker.fetch(new IncomingRequest("http://example.com/export/bookmarks.html"), env, createExecutionContext());
+		expect([302, 401]).toContain(res.status);
+	});
 });
