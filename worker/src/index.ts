@@ -204,13 +204,22 @@ interface Env {
 	}
   }
   
-  async function fetchMetadata(url: string) {
+  async function fetchMetadata(url: string, withText = false) {
 	try {
 	  const res = await fetch(url, {
 		headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' },
 		signal: AbortSignal.timeout(8000),
 	  });
 	  const html = await res.text();
+	  // Page text for search: only for successful HTML responses, and only
+	  // when asked (bulk thumbnail refetches skip it to save CPU).
+	  let text: string | undefined;
+	  if (withText) {
+		const ct = res.headers.get('Content-Type') || '';
+		// Blocked/failed (403 bot walls, 404s, 5xx) = error; fetched but not
+		// HTML (PDFs, images) = empty.
+		text = !res.ok ? undefined : (ct === '' || /html/i.test(ct)) ? await extractText(html) : '';
+	  }
 	  const getTag = (pattern: RegExp) => { const m = html.match(pattern); return m ? m[1].trim() : ''; };
 	  const title = findMetaContent(html, 'property', ['og:title']) || findMetaContent(html, 'name', ['twitter:title']) || getTag(/<title[^>]*>([^<]*)<\/title>/i) || '';
 	  const description = findMetaContent(html, 'property', ['og:description']) || findMetaContent(html, 'name', ['description', 'twitter:description']) || '';
@@ -220,16 +229,114 @@ interface Env {
 		findPreferredImageSrc(html) ||
 		findImageSrc(html) ||
 		findLinkHref(html, ['apple-touch-icon', 'apple-touch-icon-precomposed', 'icon', 'shortcut']);
-	  return { title: decodeEntities(title), description: decodeEntities(description), thumbnail: resolveUrl(thumbnail, url) };
+	  return { title: decodeEntities(title), description: decodeEntities(description), thumbnail: resolveUrl(thumbnail, url), text };
 	} catch {
-	  return { title: '', description: '', thumbnail: '' };
+	  return { title: '', description: '', thumbnail: '', text: undefined };
 	}
   }
   
-  async function getMeta(url: string) {
+  // text: string = extracted page text ('' if the page had none / wasn't HTML),
+  // undefined = page couldn't be fetched (or withText was false).
+  async function getMeta(url: string, withText = false): Promise<{ title: string; description: string; thumbnail: string; text?: string }> {
 	const yt = await processYouTube(url);
-	if (yt) return yt;
-	return fetchMetadata(cleanMetadataUrl(url));
+	if (yt) return withText ? { ...yt, text: yt.description || '' } : yt;
+	return fetchMetadata(cleanMetadataUrl(url), withText);
+  }
+
+  const PAGE_TEXT_MAX = 30000;
+  const PAGE_TEXT_SKIP = 'title, script, style, noscript, svg, template, iframe, canvas, nav, header, footer, aside, form, button, select';
+  const PAGE_TEXT_SKIP_MIN = 'title, script, style, noscript, svg, template';
+  const NAMED_ENTITIES: Record<string, string> = {
+	amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
+	lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', bull: '•', middot: '·',
+	copy: '©', reg: '®', trade: '™', deg: '°', times: '×', euro: '€', pound: '£', yen: '¥', cent: '¢',
+  };
+  // HTMLRewriter hands back text with entities still encoded.
+  function decodeTextEntities(str: string): string {
+	return str.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+	  if (e[0] === '#') {
+		const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+		return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+	  }
+	  return NAMED_ENTITIES[e.toLowerCase()] ?? m;
+	});
+  }
+  const PAGE_TEXT_BLOCK = 'p, div, li, ul, ol, dl, dt, dd, h1, h2, h3, h4, h5, h6, br, hr, table, caption, tr, td, th, section, article, main, blockquote, pre, figure, figcaption, details, summary, address';
+
+  // Readable text of a page, for search. Uses HTMLRewriter (Workers' native
+  // streaming parser) rather than regexes to keep CPU low on the Free plan's
+  // 10 ms budget. Page chrome (nav/header/footer/forms) is skipped; if that
+  // leaves almost nothing (e.g. an unclosed <header> swallowing the page),
+  // it retries skipping only script/style.
+  async function extractText(html: string): Promise<string> {
+	const input = html.length > 1500000 ? html.slice(0, 1500000) : html;
+	const run = async (skipSel: string) => {
+	  let skip = 0, len = 0;
+	  const parts: string[] = [];
+	  const rw = new HTMLRewriter()
+		.on(skipSel, { element(e) { skip++; try { e.onEndTag(() => { skip--; }); } catch { skip--; } } })
+		.on(PAGE_TEXT_BLOCK, { element() { parts.push(' '); } })
+		.onDocument({ text(t) { if (skip === 0 && len < PAGE_TEXT_MAX * 2) { parts.push(t.text); len += t.text.length; } } });
+	  await rw.transform(new Response(input, { headers: { 'Content-Type': 'text/html' } })).arrayBuffer();
+	  return decodeTextEntities(parts.join('')).replace(/\s+/g, ' ').trim();
+	};
+	let text = await run(PAGE_TEXT_SKIP);
+	// Short result: maybe a short page, or maybe an unclosed <header>/<form>
+	// hid everything. Only take the fallback if it found far more.
+	if (text.length < 500) {
+	  const fallback = await run(PAGE_TEXT_SKIP_MIN);
+	  if (text.length < fallback.length * 0.25) text = fallback;
+	}
+	return text.slice(0, PAGE_TEXT_MAX);
+  }
+
+  // Store (or replace) a link's page text. status: ok | empty | error.
+  function pageTextStmt(env: Env, linkId: number | string, text: string | undefined) {
+	const status = text === undefined ? 'error' : text ? 'ok' : 'empty';
+	return env.links_db
+	  .prepare("INSERT OR REPLACE INTO page_text (link_id, body, status, fetched_at) VALUES (?, ?, ?, datetime('now'))")
+	  .bind(Number(linkId), text || '', status);
+  }
+
+  // Index up to `limit` queued links (page_text.status = 'pending', newest
+  // first). Reads go through the status index, so an empty queue costs ~0
+  // D1 rows read -- this runs from cron every 10 minutes, and the account's
+  // free 5M rows/day is shared with other apps.
+  // Each link is marked 'error' *before* fetching, so a request killed by the
+  // CPU/time limit mid-page isn't retried forever.
+  // `slot`/`slots` let parallel callers split the queue (id % slots = slot)
+  // instead of all grabbing the same newest link.
+  async function indexPendingPageText(env: Env, limit: number, slot = 0, slots = 1) {
+	const { results } = await env.links_db
+	  .prepare("SELECT p.link_id AS id, l.url FROM page_text p JOIN links l ON l.id = p.link_id WHERE p.status = 'pending' AND l.deleted_at IS NULL AND p.link_id % ? = ? ORDER BY p.link_id DESC LIMIT ?")
+	  .bind(slots, slot, limit).all();
+	const counts = { processed: 0, ok: 0, empty: 0, error: 0 };
+	for (const row of results as any[]) {
+	  await pageTextStmt(env, row.id, undefined).run();
+	  const meta = await getMeta(row.url, true);
+	  await pageTextStmt(env, row.id, meta.text).run();
+	  counts.processed++;
+	  counts[meta.text === undefined ? 'error' : meta.text ? 'ok' : 'empty']++;
+	}
+	return counts;
+  }
+
+  // Only called from the /import page. "pending" includes links that somehow
+  // have no page_text row at all; enqueueMissingPageText() queues those.
+  async function pageTextStatus(env: Env) {
+	const row = await env.links_db.prepare(
+	  "SELECT (SELECT COUNT(*) FROM links WHERE deleted_at IS NULL) AS total, " +
+	  "SUM(p.status = 'ok') AS ok, SUM(p.status = 'empty') AS empty, SUM(p.status = 'error') AS error " +
+	  'FROM page_text p JOIN links l ON l.id = p.link_id WHERE l.deleted_at IS NULL'
+	).first() as any;
+	const total = row?.total || 0, ok = row?.ok || 0, empty = row?.empty || 0, error = row?.error || 0;
+	return { total, ok, empty, error, pending: Math.max(0, total - ok - empty - error) };
+  }
+
+  async function enqueueMissingPageText(env: Env) {
+	await env.links_db.prepare(
+	  "INSERT OR IGNORE INTO page_text (link_id, status) SELECT id, 'pending' FROM links WHERE deleted_at IS NULL AND id NOT IN (SELECT link_id FROM page_text)"
+	).run();
   }
   
   const corsHeaders = {
@@ -316,6 +423,8 @@ interface Env {
   .lcon { flex: 1; min-width: 0; }
   .ltitle { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
   .ldesc { font-size: 13px; color: #6e6e73; margin-bottom: 6px; }
+  .tsnip { font-size: 12px; color: #6e6e73; background: #fffbea; border-radius: 6px; padding: 5px 8px; margin-bottom: 8px; line-height: 1.45; word-break: break-word; }
+  .tsnip mark { background: #ffe066; color: #1d1d1f; border-radius: 2px; padding: 0 1px; }
   .lmeta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
   .lurl { font-size: 12px; color: #0071e3; }
   .ldate { font-size: 11px; color: #aeaeb2; }
@@ -482,7 +591,7 @@ interface Env {
 	<div class="tab" id="tab-private" onclick="switchTab('private')">&#128274; Locked folder <span class="tab-count" id="cnt-private"></span></div>
   </div>
   <button id="btn-lock-now" onclick="lockLockedFolder()" style="display:none;margin:8px 0 0;background:#e8e8ed;color:#1d1d1f;border:none;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;cursor:pointer;">&#128274; Lock now</button>
-  <div class="search-hint" id="search-hint">&#128269; Searching across All &amp; Archive</div>
+  <div class="search-hint" id="search-hint">&#128269; Searching titles, notes and saved page text across All &amp; Archive</div>
   <div class="tag-panel" id="tag-panel">
 	<div class="tag-panel-header" onclick="ttp()">
 	  <span class="lbl">TAGS</span>
@@ -860,6 +969,21 @@ interface Env {
 		desc.textContent = l.description.length > 200 ? l.description.slice(0, 200) + '…' : l.description;
 		desc.title = l.description;
 		body.appendChild(desc);
+	  }
+	  if (l.text_snip && curSearch && curSearch.trim()) {
+		// Found only via the saved page text: show where, with the term marked.
+		var sn = document.createElement('div'); sn.className = 'tsnip';
+		sn.title = 'Matched in the page text';
+		var raw = l.text_snip, q = curSearch.trim(), pos = raw.toLowerCase().indexOf(q.toLowerCase());
+		sn.appendChild(document.createTextNode('📄 …'));
+		if (pos >= 0) {
+		  sn.appendChild(document.createTextNode(raw.slice(0, pos)));
+		  var mk = document.createElement('mark'); mk.textContent = raw.slice(pos, pos + q.length); sn.appendChild(mk);
+		  sn.appendChild(document.createTextNode(raw.slice(pos + q.length) + '…'));
+		} else {
+		  sn.appendChild(document.createTextNode(raw + '…'));
+		}
+		body.appendChild(sn);
 	  }
 	  body.appendChild(mkNotes(l.notes, l.id));
 	  var tgh = mkTags(l.tags);
@@ -2242,6 +2366,21 @@ button:hover { background: #0077ed; }
 	});
   }
 
+  if (request.method === 'GET' && path === '/page-text/status') {
+	return new Response(JSON.stringify(await pageTextStatus(env)), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+
+  if (request.method === 'POST' && path === '/page-text/index') {
+	// One link per call by default: the client runs a few calls in parallel,
+	// which keeps each request well inside the Free plan's CPU budget.
+	const n = Math.min(3, Math.max(1, parseInt(url.searchParams.get('limit') || '1') || 1));
+	const slots = Math.min(8, Math.max(1, parseInt(url.searchParams.get('slots') || '1') || 1));
+	const slot = Math.min(slots - 1, Math.max(0, parseInt(url.searchParams.get('slot') || '0') || 0));
+	if (url.searchParams.get('enqueue') === '1') await enqueueMissingPageText(env);
+	const counts = await indexPendingPageText(env, n, slot, slots);
+	return new Response(JSON.stringify({ ...counts, ...(await pageTextStatus(env)) }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+
   if (request.method === 'GET' && path === '/export/bookmarks.html') {
 	// Locked links only leave the app when the Locked folder is unlocked;
 	// trashed links never do.
@@ -2331,6 +2470,13 @@ label.opt input { accent-color: #0071e3; width: 15px; height: 15px; }
 	  <div class="plog" id="plog"></div>
 	  <button class="go" id="thumb-btn" style="display:none" onclick="fetchThumbs()"></button>
 	</div>
+  </div>
+  <div class="card">
+	<h2 style="font-size:16px;font-weight:700;margin-bottom:6px;color:#1d1d1f">&#128270; Page text for search</h2>
+	<p style="font-size:13px;color:#6e6e73;margin-bottom:12px;line-height:1.5">Search also looks inside each page's saved text. Links saved from the bookmarklet or iPhone shortcut get it straight away. Imported and pasted links get it in the background (a couple every 10 minutes), or all at once with the button.</p>
+	<div class="prev-info" id="pt-status">Loading&hellip;</div>
+	<div class="pbar-wrap" id="pt-bar-wrap" style="display:none"><div class="pbar" id="pt-bar"></div></div>
+	<button class="go" id="pt-btn" style="margin-top:4px;display:none" onclick="indexPageText()"></button>
   </div>
   <div class="card">
 	<h2 style="font-size:16px;font-weight:700;margin-bottom:6px;color:#1d1d1f">&#128229; Export bookmarks file</h2>
@@ -2517,6 +2663,7 @@ function startImport() {
         tb.style.display = '';
       }
       document.getElementById('go-btn').disabled = false;
+      loadPageTextStatus();
       return;
     }
     var chunk = payload.slice(sent, sent + 90);
@@ -2567,6 +2714,58 @@ function fetchThumbs() {
   }
   next();
 }
+
+function showPageTextStatus(d) {
+  var done = d.ok + d.empty + d.error;
+  var msg = d.ok + ' of ' + d.total + ' links have searchable page text';
+  var extra = [];
+  if (d.empty) extra.push(d.empty + ' had no readable text');
+  if (d.error) extra.push(d.error + ' couldn' + String.fromCharCode(39) + 't be fetched');
+  if (d.pending) extra.push(d.pending + ' waiting');
+  document.getElementById('pt-status').textContent = msg + (extra.length ? ' (' + extra.join(', ') + ')' : '') + '.';
+  var btn = document.getElementById('pt-btn');
+  if (!ptRunning) {
+    btn.style.display = d.pending ? '' : 'none';
+    btn.disabled = false;
+    btn.textContent = 'Index the ' + d.pending + ' waiting link' + (d.pending === 1 ? '' : 's') + ' now';
+  }
+  if (d.total) document.getElementById('pt-bar').style.width = Math.round(done / d.total * 100) + '%';
+}
+
+var ptRunning = false;
+function loadPageTextStatus() {
+  fetch('/page-text/status').then(function(r){ return r.json(); }).then(showPageTextStatus).catch(function(){
+    document.getElementById('pt-status').textContent = 'Could not load page-text status.';
+  });
+}
+
+function indexPageText() {
+  var btn = document.getElementById('pt-btn');
+  ptRunning = true; btn.disabled = true; btn.textContent = 'Indexing...';
+  document.getElementById('pt-bar-wrap').style.display = '';
+  var active = 0, stopped = [false, false, false, false];
+  function call(slot, enqueue) {
+    return fetch('/page-text/index?slots=4&slot=' + slot + (enqueue ? '&enqueue=1' : ''), { method: 'POST' })
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function(d) {
+        showPageTextStatus(d);
+        btn.textContent = 'Indexing... ' + d.pending + ' left';
+        if (!d.processed || !d.pending) stopped[slot] = true;
+      });
+  }
+  function worker(slot) {
+    if (stopped[slot]) { if (--active === 0) finish(); return; }
+    call(slot, false).catch(function() { stopped[slot] = true; }).then(function(){ worker(slot); });
+  }
+  function finish() { ptRunning = false; loadPageTextStatus(); }
+  // First call also queues any link that has no page_text row yet; then four
+  // parallel workers each take their own share of the queue.
+  call(0, true).catch(function(){}).then(function() {
+    for (var i = 0; i < 4; i++) { active++; stopped[i] = false; worker(i); }
+  });
+}
+
+loadPageTextStatus();
 
 function savePasted() {
   var raw = document.getElementById('paste-urls').value;
@@ -2706,11 +2905,16 @@ function savePasted() {
 		const body = await request.json() as { url: string; tags?: string; caption?: string; title?: string };
 		if (!body.url) return new Response(JSON.stringify({ error: 'url required' }), { status: 400, headers: corsHeaders });
 		const cleanUrl = decodeEntities(body.url);
-		const meta = await getMeta(cleanUrl);
+		const meta = await getMeta(cleanUrl, true);
 		const finalTitle = body.title ? decodeEntities(body.title) : (meta.title || cleanUrl);
 		const autoTags = await applyRules(cleanUrl, normalizeTags(body.tags || ''), env, meta.title || '', body.caption || '');
-		await env.links_db.prepare('INSERT INTO links (url, title, description, thumbnail, tags) VALUES (?, ?, ?, ?, ?)')
-		  .bind(cleanUrl, finalTitle, body.caption || meta.description || '', meta.thumbnail || '', autoTags).run();
+		const status = meta.text === undefined ? 'error' : meta.text ? 'ok' : 'empty';
+		await env.links_db.batch([
+		  env.links_db.prepare('INSERT INTO links (url, title, description, thumbnail, tags) VALUES (?, ?, ?, ?, ?)')
+			.bind(cleanUrl, finalTitle, body.caption || meta.description || '', meta.thumbnail || '', autoTags),
+		  env.links_db.prepare("INSERT OR REPLACE INTO page_text (link_id, body, status, fetched_at) VALUES (last_insert_rowid(), ?, ?, datetime('now'))")
+			.bind(meta.text || '', status),
+		]);
 		return new Response(JSON.stringify({ ok: true, title: finalTitle }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
 
@@ -2749,21 +2953,24 @@ function savePasted() {
 		  });
 		  skipped = items.length - toInsert.length;
 		}
-		const statements = toInsert.map((item) => {
+		// Each link insert is followed by queuing it for page-text indexing
+		// (rowid of page_text = link id, via last_insert_rowid()).
+		const statements = toInsert.flatMap((item) => {
 		  const title = item.title ? decodeEntities(item.title) : item.url;
 		  const tags = normalizeTags(item.tags || '');
 		  const description = item.description ? decodeEntities(String(item.description)).slice(0, 2000) : '';
 		  const created = bookmarkDateToSql(item.created_at);
-		  return created
+		  const insert = created
 			? env.links_db.prepare('INSERT INTO links (url, title, tags, description, created_at) VALUES (?, ?, ?, ?, ?)').bind(item.url, title, tags, description, created)
 			: env.links_db.prepare('INSERT INTO links (url, title, tags, description) VALUES (?, ?, ?, ?)').bind(item.url, title, tags, description);
+		  return [insert, env.links_db.prepare("INSERT OR IGNORE INTO page_text (link_id, status) VALUES (last_insert_rowid(), 'pending')")];
 		});
 		if (statements.length === 0) {
 		  return new Response(JSON.stringify({ saved: 0, skipped, ids: [] }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 		}
 		const res = await env.links_db.batch(statements);
-		const ids = res.map((r: any) => r.meta?.last_row_id).filter((id: any) => typeof id === 'number');
-		return new Response(JSON.stringify({ saved: statements.length, skipped, ids }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		const ids = res.filter((_: any, i: number) => i % 2 === 0).map((r: any) => r.meta?.last_row_id).filter((id: any) => typeof id === 'number');
+		return new Response(JSON.stringify({ saved: toInsert.length, skipped, ids }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 	  }
   
 	  if (request.method === 'GET' && path === '/links') {
@@ -2799,9 +3006,17 @@ function savePasted() {
 		  conditions.push('is_private = 0');
 		}
   
-		if (search) {
-		  conditions.push('(title LIKE ? OR description LIKE ? OR url LIKE ? OR notes LIKE ?)');
-		  params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+		const META_MATCH = '(title LIKE ? OR description LIKE ? OR url LIKE ? OR notes LIKE ?)';
+		const like = `%${search}%`;
+		// Page text is only searched for 3+ characters: it's a full scan of
+		// page_text (D1 bills rows scanned), pointless for "a" or "re".
+		const searchText = search.trim().length >= 3;
+		if (search && searchText) {
+		  conditions.push('(' + META_MATCH + " OR id IN (SELECT link_id FROM page_text WHERE status = 'ok' AND body LIKE ?))");
+		  params.push(like, like, like, like, like);
+		} else if (search) {
+		  conditions.push(META_MATCH);
+		  params.push(like, like, like, like);
 		}
 		if (tagsParam && view === 'all') {
 		  tagsParam.split(',').map((t: string) => t.trim()).filter(Boolean).forEach((tag: string) => {
@@ -2827,6 +3042,28 @@ function savePasted() {
 		// isUnlocked() suffix those three use, since lockedTags filtering
 		// below also depends on it.
 		return withEdgeCache(request, ctx, isUnlocked(request) ? 'u1' : 'u0', async () => {
+		  if (search) {
+			// One query instead of COUNT + SELECT, so links and page_text are each
+			// scanned once per search (total comes from the window function).
+			// Links whose title/description/URL/notes match come first; links
+			// found only through page text follow, with a ~220-char snippet
+			// around the first hit (text_snip).
+			const snip = searchText
+			  ? "CASE WHEN " + META_MATCH + " THEN NULL ELSE (SELECT substr(body, max(1, instr(lower(body), lower(?)) - 80), 220) FROM page_text WHERE link_id = links.id) END"
+			  : 'NULL';
+			const snipParams = searchText ? [like, like, like, like, search] : [];
+			const { results: rows } = await env.links_db.prepare(
+			  'SELECT links.*, ' + snip + ' AS text_snip, COUNT(*) OVER () AS _total FROM links' + where +
+			  ' ORDER BY (text_snip IS NULL) DESC, created_at DESC LIMIT ? OFFSET ?'
+			).bind(...snipParams, ...params, pp, (page-1)*pp).all();
+			let total = rows.length ? (rows[0] as any)._total : 0;
+			if (!rows.length && page > 1) {
+			  const c = await env.links_db.prepare('SELECT COUNT(*) as total FROM links' + where).bind(...params).first() as any;
+			  total = c ? c.total : 0;
+			}
+			const results = rows.map((r: any) => { const { _total, ...rest } = r; return rest; });
+			return new Response(JSON.stringify({ results, total, page, perPage: pp, locked: privateLocked }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+		  }
 		  const countRow = await env.links_db.prepare('SELECT COUNT(*) as total FROM links' + where).bind(...params).first() as any;
 		  const total = countRow ? countRow.total : 0;
 		  const { results } = await env.links_db.prepare('SELECT * FROM links' + where + ' ORDER BY created_at DESC LIMIT ? OFFSET ?').bind(...params, pp, (page-1)*pp).all();
@@ -2847,7 +3084,10 @@ function savePasted() {
 		return new Response(JSON.stringify({ ok: true }), { headers: corsHeaders });
 	  }
 	  if (request.method === 'DELETE' && path === '/trash/empty') {
-		await env.links_db.prepare('DELETE FROM links WHERE deleted_at IS NOT NULL').run();
+		await env.links_db.batch([
+		  env.links_db.prepare('DELETE FROM page_text WHERE link_id IN (SELECT id FROM links WHERE deleted_at IS NOT NULL)'),
+		  env.links_db.prepare('DELETE FROM links WHERE deleted_at IS NOT NULL'),
+		]);
 		return new Response(JSON.stringify({ ok: true }), { headers: corsHeaders });
 	  }
 	  if (request.method === 'POST' && path === '/migrate-tags-lowercase') {
@@ -2923,14 +3163,18 @@ function savePasted() {
 	  }
 	  if (request.method === 'DELETE' && path.match(/^\/links\/\d+\/permanent$/)) {
 		const id = path.split('/')[2];
-		await env.links_db.prepare('DELETE FROM links WHERE id = ?').bind(id).run();
+		await env.links_db.batch([
+		  env.links_db.prepare('DELETE FROM page_text WHERE link_id = ?').bind(id),
+		  env.links_db.prepare('DELETE FROM links WHERE id = ?').bind(id),
+		]);
 		return new Response(JSON.stringify({ ok: true }), { headers: corsHeaders });
 	  }
 	  if (request.method === 'POST' && path.match(/^\/links\/\d+\/refetch$/)) {
 		const id = path.split('/')[2];
 		const row = await env.links_db.prepare('SELECT url FROM links WHERE id = ?').bind(id).first() as any;
 		if (!row) return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: corsHeaders });
-		const meta = await getMeta(row.url);
+		const meta = await getMeta(row.url, true);
+		await pageTextStmt(env, id, meta.text).run();
 		const updates: string[] = [], vals: any[] = [];
 		if (meta.thumbnail) { updates.push('thumbnail = ?'); vals.push(meta.thumbnail); }
 		if (meta.title) { updates.push('title = ?'); vals.push(meta.title); }
@@ -3047,5 +3291,13 @@ function savePasted() {
 	  } }
 
 	  return new Response('Not found', { status: 404, headers: corsHeaders });
+	},
+
+	// Every 10 minutes: give a couple of links saved without page text
+	// (bookmark imports, Paste URLs, Safari session script) their text, so
+	// search catches up on its own. Kept tiny for the Free plan's 10 ms CPU
+	// per cron run; the "Index now" button on /import does bulk catch-up.
+	async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+	  ctx.waitUntil(indexPendingPageText(env, 2).then(() => {}, () => {}));
 	},
   };

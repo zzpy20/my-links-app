@@ -21,6 +21,8 @@
 			"custom_domain": true
 		}
 	],
+	// Page-text indexing for links saved without it (see scheduled() in src/index.ts)
+	"triggers": { "crons": ["*/10 * * * *"] },
 	"d1_databases": [
 		{
 			"binding": "links_db",

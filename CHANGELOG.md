@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-11-29 — Search inside saved pages
+
+### New Features
+
+**Page text search**
+- When a link is saved, the page's readable text (up to 30,000 chars) is stored in a new `page_text` table and searched along with title, description, URL and notes
+- Results matching on title/description/URL/notes come first; links found only through page text follow, with a highlighted snippet showing where the term appears
+- Extraction uses HTMLRewriter (Workers' native streaming parser) and skips scripts, styles, nav, header, footer, forms. If an unclosed tag would hide the page, it falls back to skipping only scripts/styles
+- Statuses: `ok`, `empty` (fetched but not HTML / no text), `error` (blocked, 403/404, network), `pending` (queued)
+- Imported, pasted and Safari-script links are queued as `pending`; a cron trigger (`*/10 * * * *`) indexes 2 per run, and the Import page has a status line plus an "Index now" button (4 parallel workers, 1 link per request)
+- Refetch on a link also refreshes its page text; permanent delete / empty trash remove it
+
+### Design notes
+- Plain table + `LIKE`, not FTS5: D1 can't `wrangler d1 export` databases containing virtual tables, and that export is the documented backup
+- D1 rows read (free 5M/day, shared across the account): search now runs one query with `COUNT(*) OVER ()` instead of COUNT + SELECT, so each search scans links and page_text once — about the same rows read as the old two-query search. Page text is only searched for terms of 3+ characters. The cron reads the queue through an index on `status`, so an idle run reads ≤2 rows
+- Migration: `worker/migrations/page_text.sql` (creates the table + index and queues every existing link)
+
+---
 ## 2026-11-29 — Bookmarks file import & export
 
 ### New Features

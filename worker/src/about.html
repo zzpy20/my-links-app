@@ -200,6 +200,7 @@
       <li><strong>All on Cloudflare — nothing on the Mac mini.</strong> There's no server to start or keep alive.</li>
       <li>One <strong>Worker</strong>, named <code>worker</code>, is the whole site at <code>links.1000600.xyz</code>: the pages, the password check and every action. A second Worker, <code>public-worker</code>, serves the read-only public view.</li>
       <li>Both read one <strong>D1</strong> database, <code>links-db</code>.</li>
+      <li><strong>Page text for search:</strong> when a link is saved, the readable text of the page is kept (up to 30,000 characters) in the <code>page_text</code> table, so search can find words inside pages. Imported and pasted links are queued, and <code>worker</code> fills in a couple every 10 minutes on a schedule. Progress and an "index now" button are on the Import page. Pages that block bots or need a login just stay searchable by title and notes.</li>
       <li>Changes are published by hand from the project folder with <code>npx wrangler deploy</code> — pushing to GitHub alone doesn't change the live site.</li>
     </ul>
   </div>

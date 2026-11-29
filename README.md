@@ -38,6 +38,7 @@ The private admin interface (requires auth): **https://links.1000600.xyz**
 - Soft-delete with trash/restore
 - Mark links as private (hidden from public view)
 - Bulk select, delete, archive, tag, export
+- **Page text search** — the readable text of each saved page is stored and searched, with a highlighted snippet for matches found inside the page
 - Re-fetch metadata on demand
 
 ### Public View

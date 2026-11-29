@@ -8,6 +8,11 @@ const API_TOKEN = "test-token";
 async function resetDb() {
 	await env.links_db.prepare("DROP TABLE IF EXISTS links").run();
 	await env.links_db.prepare("DROP TABLE IF EXISTS tag_metadata").run();
+	await env.links_db.prepare("DROP TABLE IF EXISTS page_text").run();
+	await env.links_db
+		.prepare("CREATE TABLE page_text (link_id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, fetched_at DATETIME DEFAULT (datetime('now')))")
+		.run();
+	await env.links_db.prepare("CREATE INDEX page_text_status ON page_text(status)").run();
 	await env.links_db
 		.prepare(`
 		CREATE TABLE links (
@@ -374,5 +379,157 @@ describe("admin worker", () => {
 	it("requires auth for the bookmarks export", async () => {
 		const res = await worker.fetch(new IncomingRequest("http://example.com/export/bookmarks.html"), env, createExecutionContext());
 		expect([302, 401]).toContain(res.status);
+	});
+
+	const ARTICLE_HTML = `<!doctype html><html><head><title>Plain Title</title><style>.x{color:red}</style>
+		<script>var secretScriptWord = 1;</script></head><body>
+		<header><nav>Home About NavOnlyWord</nav></header>
+		<main><article><h1>Token rotation</h1><p>How a JWT refresh token&nbsp;works &amp; why it expires.</p><p>Second paragraph.</p></article></main>
+		<footer>FooterOnlyWord</footer></body></html>`;
+
+	function post(path: string, body?: unknown) {
+		return worker.fetch(
+			new IncomingRequest("http://example.com" + path, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${API_TOKEN}`, "Content-Type": "application/json" },
+				body: body === undefined ? undefined : JSON.stringify(body),
+			}),
+			{ ...env, API_TOKEN },
+			createExecutionContext(),
+		);
+	}
+
+	it("saving a link stores its readable page text, without scripts or page chrome", async () => {
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(ARTICLE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } })));
+		const res = await post("/links", { url: "https://article.example/post" });
+		expect(res.status).toBe(200);
+		const row = (await env.links_db.prepare("SELECT p.body, p.status FROM page_text p JOIN links l ON l.id = p.link_id").first()) as any;
+		expect(row.status).toBe("ok");
+		expect(row.body).toContain("Token rotation How a JWT refresh token works & why it expires. Second paragraph.");
+		expect(row.body).not.toContain("secretScriptWord");
+		expect(row.body).not.toContain("NavOnlyWord");
+		expect(row.body).not.toContain("FooterOnlyWord");
+		expect(row.body).not.toContain("color:red");
+	});
+
+	it("falls back to script-free text when an unclosed <header> would swallow the page", async () => {
+		const html = "<html><body><header><h1>Site</h1><p>" + "Real content word. ".repeat(20) + "</p></body></html>";
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(html, { headers: { "Content-Type": "text/html" } })));
+		await post("/links", { url: "https://sloppy.example/" });
+		const row = (await env.links_db.prepare("SELECT body, status FROM page_text").first()) as any;
+		expect(row.status).toBe("ok");
+		expect(row.body).toContain("Real content word.");
+	});
+
+	it("records non-HTML as empty and failed fetches as error", async () => {
+		vi.stubGlobal("fetch", vi.fn(async (u: string) => {
+			if (String(u).includes("pdf")) return new Response("%PDF-1.4", { headers: { "Content-Type": "application/pdf" } });
+			throw new Error("network down");
+		}));
+		await post("/links", { url: "https://files.example/doc.pdf" });
+		await post("/links", { url: "https://down.example/" });
+		const { results } = await env.links_db.prepare("SELECT l.url, p.status FROM page_text p JOIN links l ON l.id = p.link_id ORDER BY l.id").all();
+		expect(results).toEqual([
+			{ url: "https://files.example/doc.pdf", status: "empty" },
+			{ url: "https://down.example/", status: "error" },
+		]);
+	});
+
+	it("search finds links by page text, ranks metadata matches first, and returns a snippet", async () => {
+		await env.links_db
+			.prepare("INSERT INTO links (id, url, title, created_at) VALUES (1, 'https://old.example/', 'About refresh tokens', '2020-01-01 00:00:00'), (2, 'https://new.example/', 'Untitled page', '2026-01-01 00:00:00'), (3, 'https://none.example/', 'Nothing', '2026-02-01 00:00:00')")
+			.run();
+		await env.links_db
+			.prepare("INSERT INTO page_text (link_id, body, status) VALUES (2, ?, 'ok'), (3, 'unrelated words', 'ok')")
+			.bind("x".repeat(300) + " explains the Refresh Tokens flow in depth " + "y".repeat(300))
+			.run();
+		const res = await worker.fetch(authedRequest("http://example.com/links?view=search&search=refresh%20token"), { ...env, API_TOKEN }, createExecutionContext());
+		const data = (await res.json()) as { total: number; results: Array<{ id: number; text_snip: string | null }> };
+		expect(data.total).toBe(2);
+		expect(data.results.map((r) => r.id)).toEqual([1, 2]); // metadata match first despite being older
+		expect(data.results[0].text_snip).toBeNull();
+		expect(data.results[1].text_snip).toContain("Refresh Tokens flow");
+		expect(data.results[1].text_snip!.length).toBeLessThanOrEqual(220);
+	});
+
+	it("indexes pending links via /page-text/index and the cron, and reports status", async () => {
+		await env.links_db.prepare("INSERT INTO links (url, title) VALUES ('https://p1.example/', 'P1'), ('https://p2.example/', 'P2'), ('https://p3.example/', 'P3')").run();
+		await env.links_db.prepare("UPDATE links SET deleted_at = datetime('now') WHERE url = 'https://p3.example/'").run();
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(ARTICLE_HTML, { headers: { "Content-Type": "text/html" } })));
+
+		const statusBefore = await (await worker.fetch(authedRequest("http://example.com/page-text/status"), { ...env, API_TOKEN }, createExecutionContext())).json();
+		expect(statusBefore).toEqual({ total: 2, ok: 0, empty: 0, error: 0, pending: 2 });
+
+		const r1 = (await (await post("/page-text/index?enqueue=1")).json()) as any;
+		expect(r1).toMatchObject({ processed: 1, ok: 1, pending: 1 });
+
+		const ctx = createExecutionContext();
+		await worker.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as any, { ...env, API_TOKEN } as any, ctx);
+		await waitOnExecutionContext(ctx);
+		const statusAfter = await (await worker.fetch(authedRequest("http://example.com/page-text/status"), { ...env, API_TOKEN }, createExecutionContext())).json();
+		expect(statusAfter).toEqual({ total: 2, ok: 2, empty: 0, error: 0, pending: 0 });
+		// trashed links are never indexed
+		const trashed = await env.links_db.prepare("SELECT COUNT(*) AS n FROM page_text p JOIN links l ON l.id = p.link_id WHERE l.deleted_at IS NOT NULL").first() as any;
+		expect(trashed.n).toBe(0);
+	});
+
+	it("parallel index slots split the queue", async () => {
+		await env.links_db.prepare("INSERT INTO links (id, url) VALUES (1, 'https://a/'), (2, 'https://b/'), (3, 'https://c/'), (4, 'https://d/')").run();
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("<p>" + "text ".repeat(60) + "</p>", { headers: { "Content-Type": "text/html" } })));
+		await post("/page-text/index?slots=2&slot=1&enqueue=1");
+		const { results } = await env.links_db.prepare("SELECT link_id, status FROM page_text").all();
+		const done = (results as any[]).filter((r) => r.status !== "pending");
+		expect(done.map((r: any) => r.link_id % 2)).toEqual([1]);
+	});
+
+	it("permanent delete and empty trash remove page text", async () => {
+		await env.links_db.prepare("INSERT INTO links (id, url, deleted_at) VALUES (1, 'https://a/', datetime('now')), (2, 'https://b/', datetime('now')), (3, 'https://c/', NULL)").run();
+		await env.links_db.prepare("INSERT INTO page_text (link_id, body, status) VALUES (1, 'a', 'ok'), (2, 'b', 'ok'), (3, 'c', 'ok')").run();
+		const del = (path: string) =>
+			worker.fetch(new IncomingRequest("http://example.com" + path, { method: "DELETE", headers: { Authorization: `Bearer ${API_TOKEN}` } }), { ...env, API_TOKEN }, createExecutionContext());
+		await del("/links/1/permanent");
+		await del("/trash/empty");
+		const { results } = await env.links_db.prepare("SELECT link_id FROM page_text").all();
+		expect(results).toEqual([{ link_id: 3 }]);
+	});
+
+	it("batch import queues new links for page text; the cron drains the queue", async () => {
+		const res = await postBatch({ links: [{ url: "https://q1.example/" }, { url: "https://q2.example/" }] });
+		const data = (await res.json()) as { saved: number; ids: number[] };
+		expect(data.saved).toBe(2);
+		expect(data.ids).toEqual([1, 2]);
+		const { results: queued } = await env.links_db.prepare("SELECT link_id, status FROM page_text ORDER BY link_id").all();
+		expect(queued).toEqual([{ link_id: 1, status: "pending" }, { link_id: 2, status: "pending" }]);
+
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("<p>" + "words ".repeat(50) + "</p>", { headers: { "Content-Type": "text/html" } })));
+		const ctx = createExecutionContext();
+		await worker.scheduled!({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry() {} } as any, { ...env, API_TOKEN } as any, ctx);
+		await waitOnExecutionContext(ctx);
+		const { results: after } = await env.links_db.prepare("SELECT status FROM page_text ORDER BY link_id").all();
+		expect(after).toEqual([{ status: "ok" }, { status: "ok" }]);
+	});
+
+	it("keeps D1 rows read low: idle queue check ~free, search scans each table once", async () => {
+		const values = Array.from({ length: 200 }, (_, i) => `(${i + 1}, 'https://l${i}.example/', 'Link ${i}')`).join(",");
+		await env.links_db.prepare(`INSERT INTO links (id, url, title) VALUES ${values}`).run();
+		await env.links_db.prepare("INSERT INTO page_text (link_id, body, status) SELECT id, 'body text ' || id, 'ok' FROM links").run();
+
+		const idle = await env.links_db
+			.prepare("SELECT p.link_id AS id, l.url FROM page_text p JOIN links l ON l.id = p.link_id WHERE p.status = 'pending' AND l.deleted_at IS NULL AND p.link_id % ? = ? ORDER BY p.link_id DESC LIMIT ?")
+			.bind(1, 0, 2).all();
+		expect(idle.meta.rows_read).toBeLessThanOrEqual(2);
+
+		// Same SQL shape the /links search uses.
+		const META = "(title LIKE ? OR description LIKE ? OR url LIKE ? OR notes LIKE ?)";
+		const like = "%nomatch%";
+		const q = await env.links_db
+			.prepare(
+				`SELECT links.*, CASE WHEN ${META} THEN NULL ELSE (SELECT substr(body, 1, 220) FROM page_text WHERE link_id = links.id) END AS text_snip, COUNT(*) OVER () AS _total FROM links ` +
+					`WHERE deleted_at IS NULL AND is_private = 0 AND (${META} OR id IN (SELECT link_id FROM page_text WHERE status = 'ok' AND body LIKE ?)) ORDER BY (text_snip IS NULL) DESC, created_at DESC LIMIT 50 OFFSET 0`,
+			)
+			.bind(like, like, like, like, like, like, like, like, like)
+			.all();
+		console.log("ROWS_READ search over 200 links + 200 texts:", q.meta.rows_read);
+		expect(q.meta.rows_read).toBeLessThanOrEqual(450);
 	});
 });
